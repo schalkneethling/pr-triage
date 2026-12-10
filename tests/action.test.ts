@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { codePath, decodeData, describeReason, MARKER, renderComment, upsertComment } from "../src/action/comment.ts";
+import { carryHistory, codePath, decodeData, describeReason, findComment, MARKER, MAX_HISTORY, renderComment, writeComment, type CommentData } from "../src/action/comment.ts";
 import { ConfigError, parseConfig } from "../src/action/config.ts";
 import { diffFromFiles, fetchDiff } from "../src/action/pr-data.ts";
 import { parseUnifiedDiff } from "../src/diff.ts";
@@ -77,7 +77,10 @@ describe("renderComment", () => {
     { calibration: null, reviewThreshold: 0.3, concernThreshold: 0.5 },
     "SubQ 503 overloaded_error: busy",
   );
-  const body = renderComment({ verdict, facts, features: { x: 1 }, model: "subq-snap-1.3", promptVersion: "v2", actionVersion: "0.1.0", headSha: "abcdef1234", calibrated: true });
+  const body = renderComment({
+    verdict, facts, features: { x: 1 }, model: "subq-snap-1.3", promptVersion: "v2", actionVersion: "0.2.0",
+    policyVersion: "1", headSha: "abcdef1234", assessedAt: "2026-12-10T00:00:00Z", history: [], calibrated: true,
+  });
 
   it("leads with both verdicts and explains the reasons", () => {
     expect(body.startsWith(MARKER)).toBe(true);
@@ -87,7 +90,12 @@ describe("renderComment", () => {
   });
 
   it("round-trips the hidden data block", () => {
-    expect(decodeData(body)).toMatchObject({ headSha: "abcdef1234", features: { x: 1 }, verdict: { risk: "high" } });
+    expect(decodeData(body)).toMatchObject({ headSha: "abcdef1234", policyVersion: "1", history: [], features: { x: 1 }, verdict: { risk: "high" } });
+  });
+
+  it("returns null for a missing or corrupted data block instead of throwing", () => {
+    expect(decodeData("no data")).toBeNull();
+    expect(decodeData("<!-- pr-triage:data not-base64-json -->")).toBeNull();
   });
 
   it("keeps hostile file names inside a code span", () => {
@@ -96,8 +104,40 @@ describe("renderComment", () => {
   });
 });
 
-describe("upsertComment", () => {
-  it("updates the bot's marked comment and ignores a person's copy of the marker", async () => {
+describe("carryHistory", () => {
+  const data = (headSha: string, history: CommentData["history"] = undefined, p = 0.4): CommentData => ({
+    version: "0.1.0",
+    model: "m",
+    promptVersion: "v2",
+    headSha,
+    verdict: decideVerdict({ requireHuman: false, minRisk: "low", reasons: [] }, { review_needed: { type: "noul", noul: p } }, { calibration: null, reviewThreshold: 0.3, concernThreshold: 0.5 }),
+    features: {},
+    ...(history ? { history } : {}),
+  });
+
+  it("starts empty and adds the previous verdict on a new commit", () => {
+    expect(carryHistory(null, "b")).toEqual([]);
+    const history = carryHistory(data("a"), "b");
+    expect(history).toEqual([
+      { headSha: "a", assessedAt: null, version: "0.1.0", policyVersion: "1", reviewNeeded: { recommended: true, probability: 0.4 }, humanSignoff: { recommended: false, reasons: [] }, risk: "low" },
+    ]);
+  });
+
+  it("does not add a rerun on the same commit", () => {
+    expect(carryHistory(data("a"), "a")).toEqual([]);
+  });
+
+  it("keeps the first assessment when the history is full", () => {
+    const full = Array.from({ length: MAX_HISTORY }, (_, i) => carryHistory(data(`c${i}`), "x")[0]!);
+    const history = carryHistory(data("latest", full), "next");
+    expect(history).toHaveLength(MAX_HISTORY);
+    expect(history[0]!.headSha).toBe("c0");
+    expect(history.at(-1)!.headSha).toBe("latest");
+  });
+});
+
+describe("findComment and writeComment", () => {
+  it("finds the bot's marked comment and ignores a person's copy of the marker", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -108,7 +148,9 @@ describe("upsertComment", () => {
       )
       .mockResolvedValueOnce(json(200, { id: 2 }));
     const client = new GitHubClient("t", { fetch: fetchMock });
-    expect(await upsertComment(client, "o/r", 5, "new")).toBe("updated");
+    const existing = await findComment(client, "o/r", 5);
+    expect(existing).toEqual({ id: 2, body: `${MARKER} old verdict` });
+    expect(await writeComment(client, "o/r", 5, existing!.id, "new")).toBe("updated");
     expect(fetchMock.mock.calls[1]![0]).toBe("https://api.github.com/repos/o/r/issues/comments/2");
     expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "PATCH" });
   });
@@ -116,7 +158,8 @@ describe("upsertComment", () => {
   it("creates a comment when none exists", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(json(200, [])).mockResolvedValueOnce(json(201, { id: 9 }));
     const client = new GitHubClient("t", { fetch: fetchMock });
-    expect(await upsertComment(client, "o/r", 5, "new")).toBe("created");
+    expect(await findComment(client, "o/r", 5)).toBeNull();
+    expect(await writeComment(client, "o/r", 5, null, "new")).toBe("created");
     expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "POST" });
   });
 });

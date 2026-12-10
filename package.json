@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "esbuild src/action/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/index.js",
-    "preview": "varlock run -- node src/action/preview.ts"
+    "preview": "varlock run -- node src/action/preview.ts",
+    "observe": "sh -c 'GITHUB_TOKEN=\"${GITHUB_TOKEN:-$(gh auth token)}\" node src/observe/cli.ts \"$@\"' --"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

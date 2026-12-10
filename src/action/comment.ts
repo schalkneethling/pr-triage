@@ -1,9 +1,38 @@
 import type { GitHubClient } from "../github.ts";
 import type { Factors, Verdict } from "../policy.ts";
-import type { TrustedFacts } from "../types.ts";
+import type { RiskLevel, TrustedFacts } from "../types.ts";
 
 export const MARKER = "<!-- pr-triage:verdict -->";
 const DATA_PREFIX = "<!-- pr-triage:data ";
+
+/** One earlier assessment, kept small so a long-lived PR's history fits in the comment. */
+export interface Assessment {
+  headSha: string;
+  /** Null for assessments made before 0.2.0, which did not record the time. */
+  assessedAt: string | null;
+  version: string;
+  policyVersion: string;
+  reviewNeeded: { recommended: boolean; probability: number | null };
+  humanSignoff: { recommended: boolean; reasons: string[] };
+  risk: RiskLevel;
+}
+
+/** The hidden data block. Fields marked optional are absent from comments written before 0.2.0. */
+export interface CommentData {
+  version: string;
+  policyVersion?: string;
+  model: string;
+  promptVersion: string;
+  headSha: string;
+  assessedAt?: string;
+  verdict: Verdict;
+  features: Record<string, number>;
+  /** Earlier assessments of this PR, oldest first. The first is never dropped. */
+  history?: Assessment[];
+}
+
+/** Bounds the comment's size on PRs with many pushes; GitHub caps a comment at 65,536 characters. */
+export const MAX_HISTORY = 30;
 
 export interface CommentInput {
   verdict: Verdict;
@@ -12,8 +41,37 @@ export interface CommentInput {
   model: string;
   promptVersion: string;
   actionVersion: string;
+  policyVersion: string;
   headSha: string;
+  assessedAt: string;
+  history: Assessment[];
   calibrated: boolean;
+}
+
+export function toAssessment(data: CommentData): Assessment {
+  return {
+    headSha: data.headSha,
+    assessedAt: data.assessedAt ?? null,
+    version: data.version,
+    policyVersion: data.policyVersion ?? "1",
+    reviewNeeded: { recommended: data.verdict.reviewNeeded.recommended, probability: data.verdict.reviewNeeded.probability },
+    humanSignoff: data.verdict.humanSignoff,
+    risk: data.verdict.risk,
+  };
+}
+
+/**
+ * The earlier assessments to carry into a new comment: the previous comment's
+ * history plus its own verdict. A rerun on the same commit replaces the
+ * previous verdict instead of adding to the history. When the history is
+ * full, the first assessment stays, because it is the one made before any
+ * review, and the oldest of the rest go.
+ */
+export function carryHistory(previous: CommentData | null, headSha: string): Assessment[] {
+  if (!previous) return [];
+  const history = previous.history ?? [];
+  const prior = previous.headSha === headSha ? history : [...history, toAssessment(previous)];
+  return prior.length > MAX_HISTORY ? [prior[0]!, ...prior.slice(-(MAX_HISTORY - 1))] : prior;
 }
 
 /** File paths come from the PR author: keep them inside a code span and on one line. */
@@ -123,23 +181,32 @@ export function renderComment(input: CommentInput): string {
 
 /** Scores and features for later analysis, base64-encoded so they cannot break out of the HTML comment. */
 function encodeData(input: CommentInput): string {
-  const data = {
+  const data: CommentData & { facts: unknown } = {
     version: input.actionVersion,
+    policyVersion: input.policyVersion,
     model: input.model,
     promptVersion: input.promptVersion,
     headSha: input.headSha,
+    assessedAt: input.assessedAt,
     verdict: input.verdict,
     features: input.features,
     facts: { ...input.facts, criticalPathMatches: input.facts.criticalPathMatches.length, sharedDirMatches: input.facts.sharedDirMatches.length },
+    history: input.history,
   };
   return `${DATA_PREFIX}${Buffer.from(JSON.stringify(data)).toString("base64")} -->`;
 }
 
-export function decodeData(body: string): unknown {
+/** The data block of a comment, or null when it is missing or unreadable. */
+export function decodeData(body: string): CommentData | null {
   const start = body.indexOf(DATA_PREFIX);
   if (start < 0) return null;
   const end = body.indexOf(" -->", start);
-  return JSON.parse(Buffer.from(body.slice(start + DATA_PREFIX.length, end), "base64").toString("utf8"));
+  try {
+    const data = JSON.parse(Buffer.from(body.slice(start + DATA_PREFIX.length, end), "base64").toString("utf8")) as CommentData;
+    return typeof data?.headSha === "string" && typeof data.verdict === "object" ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 interface IssueComment {
@@ -149,19 +216,31 @@ interface IssueComment {
 }
 
 /**
- * Update this Action's earlier comment, or create one. Only comments written
- * by a bot that carry the marker count, so a person who pastes the marker
- * cannot make the Action overwrite their comment.
+ * This Action's earlier comment on the PR, if any. Only comments written by a
+ * bot that carry the marker count, so a person who pastes the marker cannot
+ * make the Action overwrite their comment or feed it a history.
  */
-export async function upsertComment(client: GitHubClient, repo: string, number: number, body: string): Promise<"created" | "updated"> {
+export async function findComment(client: GitHubClient, repo: string, number: number): Promise<{ id: number; body: string } | null> {
   for (let page = 1; page <= 30; page++) {
     const comments = await client.getJson<IssueComment[]>(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`);
     const mine = comments.find((c) => c.user?.type === "Bot" && c.body?.startsWith(MARKER));
-    if (mine) {
-      await client.sendJson("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-      return "updated";
-    }
+    if (mine) return { id: mine.id, body: mine.body ?? "" };
     if (comments.length < 100) break;
+  }
+  return null;
+}
+
+/** Update the earlier comment when there is one, or create the first. */
+export async function writeComment(
+  client: GitHubClient,
+  repo: string,
+  number: number,
+  existingId: number | null,
+  body: string,
+): Promise<"created" | "updated"> {
+  if (existingId !== null) {
+    await client.sendJson("PATCH", `/repos/${repo}/issues/comments/${existingId}`, { body });
+    return "updated";
   }
   await client.sendJson("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   return "created";

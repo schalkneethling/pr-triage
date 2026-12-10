@@ -12,4 +12,10 @@ export const DEFAULT_POLICY: PolicyConfig = {
   concernThreshold: 0.5,
 };
 
-export const ACTION_VERSION = "0.1.0";
+export const ACTION_VERSION = "0.2.0";
+
+/**
+ * Changes only when the rules that turn answers into verdicts change, so the
+ * observation log can tell a tooling release from a change in judgment.
+ */
+export const POLICY_VERSION = "1";

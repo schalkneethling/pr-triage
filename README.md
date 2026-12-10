@@ -55,6 +55,23 @@ Outputs: `human-signoff`, `review-needed` (both `true` or `false`), `review-prob
 
 **Feedback:** each comment asks for a 👍 or 👎 reaction and carries its scores and features in a hidden, base64-encoded block, so a later script can measure the Action against your verdicts. The comment is updated on every push, and earlier reactions stay on it.
 
+### Observation log
+
+Changes that alter verdicts wait until 10 PRs have been judged, so one surprising comment cannot drive a change. The log lives in `observations/log.json`, which git ignores, so notes about your PRs stay on your machine.
+
+```bash
+npm run observe -- collect schalkneethling/bcd-embed   # read every pr-triage comment since 2026-12-01
+npm run observe -- judge schalkneethling/bcd-embed#331 --signoff right --review unsure --wrong-reason dependencies --note "..."
+npm run observe -- list
+npm run observe -- summary
+```
+
+Since 0.2.0 the comment's hidden data keeps every earlier verdict on the PR, with its commit, so a push no longer erases the first one. The log judges human sign-off on the latest verdict, which covers the version that merges, and review needed on the first verdict, made before any fixes from review. When someone other than the author reviewed before the Action's first run, `list` shows review needed as "n/a".
+
+`collect` reads the verdict from each comment's hidden data block and records what happened afterwards: merged or not, reviews, and commits pushed after the assessment. It remembers the repositories, so later runs need no arguments, and it never overwrites a judgment. `judge` takes `right`, `wrong` or `unsure` for each verdict, the reason codes that were wrong (the part before the colon, such as `dependencies`), reasons that were missing, and a note. These commands need only a GitHub token, so they use `gh auth token` directly instead of Varlock, which would also ask 1Password for the SubQ key.
+
+`summary` applies the rules agreed before collecting: change a rule when it misfires on 2 or more judged PRs; change a threshold or a question when a verdict is wrong 3 or more times in the same direction. Crashes and factually broken comments are bugs and get fixed at once.
+
 To see the comment for any PR without posting it:
 
 ```bash
@@ -118,6 +135,7 @@ Every input must be something a bot could have seen when the PR first asked for 
 | `src/features.ts`, `src/repo-config.ts` | Features, trusted facts and rule floors; eslint's critical paths |
 | `src/action/` | The Action: event handling, PR data, triage, comment, config |
 | `src/policy.ts` | The two verdicts, derived from rule floors and model answers |
+| `src/observe/` | The observation log: collect, judge, list, summary |
 | `src/providers/` | The decision-provider port and the SubQ adapter |
 | `src/questions.ts` | Questions asked of the model, and the state it sees |
 | `src/logistic.ts`, `src/metrics.ts` | Logistic regression, Platt scaling, AUROC, Brier score, reliability bins |

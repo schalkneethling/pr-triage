@@ -1,4 +1,4 @@
-import { ACTION_VERSION } from "../defaults.ts";
+import { ACTION_VERSION, POLICY_VERSION } from "../defaults.ts";
 import { parseUnifiedDiff } from "../diff.ts";
 import { computeFeatures, maxRisk } from "../features.ts";
 import type { GitHubClient } from "../github.ts";
@@ -7,7 +7,7 @@ import { decideVerdict, type Verdict } from "../policy.ts";
 import { DecisionError, type Answer, type DecisionProvider } from "../providers/types.ts";
 import { buildState, PROMPT_VERSION, QUESTIONS } from "../questions.ts";
 import type { ActionConfig } from "./config.ts";
-import { renderComment } from "./comment.ts";
+import { renderComment, type Assessment } from "./comment.ts";
 import { fetchDiff, fetchPriorMergedCount, type PullRequest } from "./pr-data.ts";
 
 export interface TriageResult {
@@ -24,8 +24,10 @@ export async function triage(input: {
   repo: string;
   pr: PullRequest;
   config: ActionConfig;
+  /** Earlier assessments of this PR, carried into the new comment's data. */
+  history?: Assessment[];
 }): Promise<TriageResult> {
-  const { client, provider, repo, pr, config } = input;
+  const { client, provider, repo, pr, config, history = [] } = input;
   const diff = await fetchDiff(client, repo, pr.number);
   const files = parseUnifiedDiff(diff.text);
   const priorMerged = await fetchPriorMergedCount(client, repo, pr.user.login, pr.created_at);
@@ -76,7 +78,10 @@ export async function triage(input: {
     model: provider.model,
     promptVersion: PROMPT_VERSION,
     actionVersion: ACTION_VERSION,
+    policyVersion: POLICY_VERSION,
     headSha: pr.head.sha,
+    assessedAt: new Date().toISOString(),
+    history,
     calibrated: config.policy.calibration !== null,
   });
   return { verdict, comment, truncated, inputTokens };

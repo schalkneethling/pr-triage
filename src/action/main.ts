@@ -1,7 +1,7 @@
 import { GitHubClient } from "../github.ts";
 import { createSubqProvider, SNAP_MODEL } from "../providers/subq.ts";
 import { ACTION_VERSION } from "../defaults.ts";
-import { upsertComment } from "./comment.ts";
+import { carryHistory, decodeData, findComment, writeComment } from "./comment.ts";
 import { ConfigError, parseConfig } from "./config.ts";
 import { fetchConfigText, type PullRequest } from "./pr-data.ts";
 import { appendSummary, getInput, log, readEvent, setOutput } from "./runtime.ts";
@@ -47,8 +47,10 @@ async function run(): Promise<void> {
   }
 
   const provider = createSubqProvider({ apiKey, model: getInput("model") || SNAP_MODEL });
-  const result = await triage({ client, provider, repo, pr, config });
-  const action = await upsertComment(client, repo, pr.number, result.comment);
+  const existing = await findComment(client, repo, pr.number);
+  const history = carryHistory(existing ? decodeData(existing.body) : null, pr.head.sha);
+  const result = await triage({ client, provider, repo, pr, config, history });
+  const action = await writeComment(client, repo, pr.number, existing?.id ?? null, result.comment);
 
   const { verdict } = result;
   log.info(`PR #${pr.number}: comment ${action}. Human sign-off ${verdict.humanSignoff.recommended ? "recommended" : "not needed"}, review ${verdict.reviewNeeded.recommended ? "likely needed" : "unlikely needed"}, risk ${verdict.risk}, ${result.inputTokens} input tokens.`);

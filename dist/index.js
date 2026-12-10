@@ -208,11 +208,30 @@ var DEFAULT_POLICY = {
   reviewThreshold: 0.2682,
   concernThreshold: 0.5
 };
-var ACTION_VERSION = "0.1.0";
+var ACTION_VERSION = "0.2.0";
+var POLICY_VERSION = "1";
 
 // src/action/comment.ts
 var MARKER = "<!-- pr-triage:verdict -->";
 var DATA_PREFIX = "<!-- pr-triage:data ";
+var MAX_HISTORY = 30;
+function toAssessment(data) {
+  return {
+    headSha: data.headSha,
+    assessedAt: data.assessedAt ?? null,
+    version: data.version,
+    policyVersion: data.policyVersion ?? "1",
+    reviewNeeded: { recommended: data.verdict.reviewNeeded.recommended, probability: data.verdict.reviewNeeded.probability },
+    humanSignoff: data.verdict.humanSignoff,
+    risk: data.verdict.risk
+  };
+}
+function carryHistory(previous, headSha) {
+  if (!previous) return [];
+  const history = previous.history ?? [];
+  const prior = previous.headSha === headSha ? history : [...history, toAssessment(previous)];
+  return prior.length > MAX_HISTORY ? [prior[0], ...prior.slice(-(MAX_HISTORY - 1))] : prior;
+}
 function codePath(path) {
   return `\`${path.replace(/[`\r\n]/g, "?").slice(0, 200)}\``;
 }
@@ -306,24 +325,42 @@ function renderComment(input) {
 function encodeData(input) {
   const data = {
     version: input.actionVersion,
+    policyVersion: input.policyVersion,
     model: input.model,
     promptVersion: input.promptVersion,
     headSha: input.headSha,
+    assessedAt: input.assessedAt,
     verdict: input.verdict,
     features: input.features,
-    facts: { ...input.facts, criticalPathMatches: input.facts.criticalPathMatches.length, sharedDirMatches: input.facts.sharedDirMatches.length }
+    facts: { ...input.facts, criticalPathMatches: input.facts.criticalPathMatches.length, sharedDirMatches: input.facts.sharedDirMatches.length },
+    history: input.history
   };
   return `${DATA_PREFIX}${Buffer.from(JSON.stringify(data)).toString("base64")} -->`;
 }
-async function upsertComment(client, repo, number, body) {
+function decodeData(body) {
+  const start = body.indexOf(DATA_PREFIX);
+  if (start < 0) return null;
+  const end = body.indexOf(" -->", start);
+  try {
+    const data = JSON.parse(Buffer.from(body.slice(start + DATA_PREFIX.length, end), "base64").toString("utf8"));
+    return typeof data?.headSha === "string" && typeof data.verdict === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+async function findComment(client, repo, number) {
   for (let page = 1; page <= 30; page++) {
     const comments = await client.getJson(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`);
     const mine = comments.find((c) => c.user?.type === "Bot" && c.body?.startsWith(MARKER));
-    if (mine) {
-      await client.sendJson("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-      return "updated";
-    }
+    if (mine) return { id: mine.id, body: mine.body ?? "" };
     if (comments.length < 100) break;
+  }
+  return null;
+}
+async function writeComment(client, repo, number, existingId, body) {
+  if (existingId !== null) {
+    await client.sendJson("PATCH", `/repos/${repo}/issues/comments/${existingId}`, { body });
+    return "updated";
   }
   await client.sendJson("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   return "created";
@@ -844,7 +881,7 @@ function buildState(input) {
 
 // src/action/triage.ts
 async function triage(input) {
-  const { client, provider, repo, pr, config } = input;
+  const { client, provider, repo, pr, config, history = [] } = input;
   const diff = await fetchDiff(client, repo, pr.number);
   const files = parseUnifiedDiff(diff.text);
   const priorMerged = await fetchPriorMergedCount(client, repo, pr.user.login, pr.created_at);
@@ -888,7 +925,10 @@ async function triage(input) {
     model: provider.model,
     promptVersion: PROMPT_VERSION,
     actionVersion: ACTION_VERSION,
+    policyVersion: POLICY_VERSION,
     headSha: pr.head.sha,
+    assessedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    history,
     calibrated: config.policy.calibration !== null
   });
   return { verdict, comment, truncated, inputTokens };
@@ -930,8 +970,10 @@ async function run() {
     return;
   }
   const provider = createSubqProvider({ apiKey, model: getInput("model") || SNAP_MODEL });
-  const result = await triage({ client, provider, repo, pr, config });
-  const action = await upsertComment(client, repo, pr.number, result.comment);
+  const existing = await findComment(client, repo, pr.number);
+  const history = carryHistory(existing ? decodeData(existing.body) : null, pr.head.sha);
+  const result = await triage({ client, provider, repo, pr, config, history });
+  const action = await writeComment(client, repo, pr.number, existing?.id ?? null, result.comment);
   const { verdict } = result;
   log.info(`PR #${pr.number}: comment ${action}. Human sign-off ${verdict.humanSignoff.recommended ? "recommended" : "not needed"}, review ${verdict.reviewNeeded.recommended ? "likely needed" : "unlikely needed"}, risk ${verdict.risk}, ${result.inputTokens} input tokens.`);
   if (verdict.modelError) log.warning(`Decision model failed: ${verdict.modelError}`);
