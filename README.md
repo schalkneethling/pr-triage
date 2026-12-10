@@ -61,7 +61,7 @@ Changes that alter verdicts wait until 10 PRs have been judged, so one surprisin
 
 ```bash
 npm run observe -- collect schalkneethling/bcd-embed   # read every pr-triage comment since 2026-12-01
-npm run observe -- judge schalkneethling/bcd-embed#331 --signoff right --review unsure --wrong-reason dependencies --note "..."
+npm run observe -- judge schalkneethling/bcd-embed#331 --signoff right --review unsure --checks-sufficient no --wrong-reason dependencies --note "..."
 npm run observe -- list
 npm run observe -- summary
 ```
@@ -69,6 +69,8 @@ npm run observe -- summary
 Since 0.2.0 the comment's hidden data keeps every earlier verdict on the PR, with its commit, so a push no longer erases the first one. The log judges human sign-off on the latest verdict, which covers the version that merges, and review needed on the first verdict, made before any fixes from review. When someone other than the author reviewed before the Action's first run, `list` shows review needed as "n/a".
 
 `collect` reads the verdict from each comment's hidden data block and records what happened afterwards: merged or not, reviews, and commits pushed after the assessment. It remembers the repositories, so later runs need no arguments, and it never overwrites a judgment. `judge` takes `right`, `wrong` or `unsure` for each verdict, the reason codes that were wrong (the part before the colon, such as `dependencies`), reasons that were missing, and a note. These commands need only a GitHub token, so they use `gh auth token` directly instead of Varlock, which would also ask 1Password for the SubQ key.
+
+`collect` also records the deterministic checks on the latest assessed commit: each check run and commit status with its result, which of them the base branch requires (from rulesets and branch protection), required checks that never reported, and whether the PR changed check configuration such as workflows or test, lint and type-check config. `judge --checks-sufficient yes|no|unsure` records whether passing checks would have been enough to skip human sign-off. Nothing here changes a verdict yet: the answers show whether a rule that gives credit for checks would remove sign-off where it was not needed.
 
 `summary` applies the rules agreed before collecting: change a rule when it misfires on 2 or more judged PRs; change a threshold or a question when a verdict is wrong 3 or more times in the same direction. Crashes and factually broken comments are bugs and get fixed at once.
 

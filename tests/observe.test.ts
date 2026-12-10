@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyJudgment, mergeObservation, summarise, type Observation, type ObservationLog } from "../src/observe/log.ts";
+import { describeCi, emptyJudgment, mergeObservation, summarise, type CiState, type Observation, type ObservationLog } from "../src/observe/log.ts";
 
 function observation(number: number, overrides: Partial<Observation> = {}): Observation {
   return {
@@ -19,6 +19,7 @@ function observation(number: number, overrides: Partial<Observation> = {}): Obse
     verdict: { humanSignoff: true, signoffReasons: ["dependencies:package.json"], reviewNeeded: false, reviewProbability: 0.25, risk: "medium", categories: [], modelError: null },
     reactions: { up: 0, down: 0 },
     outcome: { state: "open", reviews: 0, changesRequested: false, commitsAfterAssessment: 0 },
+    ci: null,
     judgment: emptyJudgment(),
     ...overrides,
   };
@@ -84,5 +85,41 @@ describe("summarise", () => {
       { verdict: "review needed", direction: "false alarm", count: 0, triggered: false },
       { verdict: "review needed", direction: "miss", count: 3, triggered: true },
     ]);
+  });
+});
+
+describe("describeCi", () => {
+  const check = (name: string, conclusion: string | null, required = false) => ({
+    name, app: "github-actions", status: conclusion === null ? "in_progress" : "completed", conclusion, required,
+  });
+  const ci = (overrides: Partial<CiState>): CiState => ({
+    headSha: "sha1", checks: [], requiredMissing: [], requiredKnown: true, checkConfigChanged: [], ...overrides,
+  });
+
+  it("counts passed, failed and running checks and the required ones", () => {
+    const state = ci({ checks: [check("Check", "failure", true), check("Lint", "success"), check("E2E", null)], requiredMissing: ["Build"] });
+    expect(describeCi(state)).toBe("1 passed, 1 failed, 1 running; required: 0 of 2 passed");
+  });
+
+  it("says when required checks are unknown, absent, or the PR changes check config", () => {
+    expect(describeCi(null)).toBe("unavailable");
+    expect(describeCi(ci({ requiredKnown: false, checks: [check("Lint", "success")] }))).toBe("1 passed; required: unknown");
+    expect(describeCi(ci({ checkConfigChanged: [".github/workflows/ci.yml"] }))).toBe("no checks; required: none; changes check config");
+  });
+});
+
+describe("checks question", () => {
+  it("counts answers only on PRs where sign-off was recommended, filling judgments made before the field existed", () => {
+    const old = judged(observation(1), {});
+    delete (old.judgment as Partial<Observation["judgment"]>).checksSufficient;
+    const log = mergeObservation({ repos: [], observations: [old] }, (({ judgment, ...rest }) => (void judgment, rest))(old));
+    expect(log.observations[0]!.judgment.checksSufficient).toBeNull();
+    const observations = [
+      judged(observation(2), { checksSufficient: "yes" }),
+      judged(observation(3), { checksSufficient: "no" }),
+      { ...judged(observation(4), { checksSufficient: "yes" }), verdict: { ...observation(4).verdict, humanSignoff: false } },
+    ];
+    const c = summarise({ repos: [], observations: [...log.observations, ...observations] }).checks;
+    expect(c).toEqual({ yes: ["o/r#2: unavailable"], no: 1, unsure: 0, unanswered: 1 });
   });
 });

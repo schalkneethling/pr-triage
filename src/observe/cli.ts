@@ -4,7 +4,7 @@
  * ignores, so notes about PRs stay on this machine.
  *
  *   npm run observe -- collect [owner/repo ...] [--since 2026-12-01]
- *   npm run observe -- judge owner/repo#331 --signoff right --review unsure --wrong-reason dependencies --note "..."
+ *   npm run observe -- judge owner/repo#331 --signoff right --review unsure --checks-sufficient no --wrong-reason dependencies --note "..."
  *   npm run observe -- list
  *   npm run observe -- summary
  *
@@ -17,10 +17,11 @@ import { parseArgs } from "node:util";
 import { GitHubClient } from "../github.ts";
 import { exists, readJson, writeJson } from "../store.ts";
 import { collectRepo } from "./collect.ts";
-import { BATCH_SIZE, mergeObservation, summarise, type Call, type ObservationLog } from "./log.ts";
+import { BATCH_SIZE, describeCi, emptyJudgment, mergeObservation, summarise, type Answer, type Call, type ObservationLog } from "./log.ts";
 
 const LOG_PATH = process.env.PR_TRIAGE_OBSERVATIONS ?? join(import.meta.dirname, "..", "..", "observations", "log.json");
 const CALLS = new Set(["right", "wrong", "unsure"]);
+const ANSWERS = new Set(["yes", "no", "unsure"]);
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -28,6 +29,7 @@ const { positionals, values } = parseArgs({
     since: { type: "string", default: "2026-12-01T00:00:00Z" },
     signoff: { type: "string" },
     review: { type: "string" },
+    "checks-sufficient": { type: "string" },
     "wrong-reason": { type: "string", multiple: true },
     "missing-reason": { type: "string", multiple: true },
     note: { type: "string" },
@@ -42,6 +44,12 @@ function parseCall(name: string, value: string | undefined): Call | undefined {
   if (value === undefined) return undefined;
   if (!CALLS.has(value)) throw new Error(`--${name} must be right, wrong or unsure`);
   return value as Call;
+}
+
+function parseAnswer(name: string, value: string | undefined): Answer | undefined {
+  if (value === undefined) return undefined;
+  if (!ANSWERS.has(value)) throw new Error(`--${name} must be yes, no or unsure`);
+  return value as Answer;
 }
 
 /** Accept a PR URL or owner/repo#number. */
@@ -71,7 +79,8 @@ switch (command) {
     const { repo, number } = parsePrRef(args[0] ?? "");
     const observation = log.observations.find((o) => o.repo === repo && o.number === number);
     if (!observation) throw new Error(`${repo}#${number} is not in the log yet. Run collect first.`);
-    const j = observation.judgment;
+    const j = (observation.judgment = { ...emptyJudgment(), ...observation.judgment });
+    j.checksSufficient = parseAnswer("checks-sufficient", values["checks-sufficient"]) ?? j.checksSufficient;
     j.signoff = parseCall("signoff", values.signoff) ?? j.signoff;
     j.review = parseCall("review", values.review) ?? j.review;
     if (values["wrong-reason"]) j.wrongReasons = values["wrong-reason"];
@@ -80,12 +89,12 @@ switch (command) {
     j.judgedHeadSha = observation.headSha;
     j.judgedAt = new Date().toISOString();
     await writeJson(LOG_PATH, log);
-    console.log(`Judged ${repo}#${number}: sign-off ${j.signoff ?? "-"}, review ${j.review ?? "-"}${j.wrongReasons.length ? `, wrong reasons ${j.wrongReasons.join(", ")}` : ""}.`);
+    console.log(`Judged ${repo}#${number}: sign-off ${j.signoff ?? "-"}, review ${j.review ?? "-"}, checks sufficient ${j.checksSufficient ?? "-"}${j.wrongReasons.length ? `, wrong reasons ${j.wrongReasons.join(", ")}` : ""}.`);
     break;
   }
   case "list": {
-    console.log("| PR | Sign-off (latest) | Review needed (first) | Reasons | Outcome | Judged |");
-    console.log("|---|---|---|---|---|---|");
+    console.log("| PR | Sign-off (latest) | Review needed (first) | Reasons | Checks on latest commit | Outcome | Judged |");
+    console.log("|---|---|---|---|---|---|---|");
     for (const o of log.observations) {
       const v = o.verdict;
       const f = o.first;
@@ -93,8 +102,10 @@ switch (command) {
         ? "n/a: reviewed before first run"
         : `${f.reviewNeeded ? "likely" : "unlikely"}${f.reviewProbability === null ? "" : ` ${Math.round(100 * f.reviewProbability)}%`}${o.assessments > 1 ? ` (${o.assessments} runs)` : ""}`;
       const outcome = `${o.outcome.state}, ${o.outcome.reviews} reviews${o.outcome.changesRequested ? ", changes requested" : ""}, +${o.outcome.commitsAfterAssessment ?? "?"} commits`;
-      const judged = o.judgment.judgedAt ? `sign-off ${o.judgment.signoff ?? "-"}, review ${o.judgment.review ?? "-"}` : "not yet";
-      console.log(`| ${o.repo}#${o.number} | ${v.humanSignoff ? "yes" : "no"} | ${review} | ${v.signoffReasons.map((r) => r.split(":")[0]).join(", ") || "-"} | ${outcome} | ${judged} |`);
+      const judged = o.judgment.judgedAt
+        ? `sign-off ${o.judgment.signoff ?? "-"}, review ${o.judgment.review ?? "-"}, checks sufficient ${o.judgment.checksSufficient ?? "-"}`
+        : "not yet";
+      console.log(`| ${o.repo}#${o.number} | ${v.humanSignoff ? "yes" : "no"} | ${review} | ${v.signoffReasons.map((r) => r.split(":")[0]).join(", ") || "-"} | ${describeCi(o.ci)} | ${outcome} | ${judged} |`);
     }
     break;
   }
@@ -108,6 +119,10 @@ switch (command) {
     for (const m of s.misfires) console.log(`  ${m.code}: ${m.count}${m.triggered ? "  <- meets the trigger" : ""}`);
     console.log("\nWrong verdicts (change a threshold or question at 3 or more in one direction):");
     for (const v of s.verdicts) console.log(`  ${v.verdict}, ${v.direction}: ${v.count}${v.triggered ? "  <- meets the trigger" : ""}`);
+    const c = s.checks;
+    console.log(`\nWould passing checks have been enough to skip sign-off? (no trigger; informs a later rule)`);
+    console.log(`  yes: ${c.yes.length}, no: ${c.no}, unsure: ${c.unsure}, not answered: ${c.unanswered}`);
+    for (const line of c.yes) console.log(`  yes on ${line}`);
     if (s.missing.length) console.log(`\nMissing reasons you noted:\n${s.missing.map((m) => `  ${m}`).join("\n")}`);
     break;
   }
