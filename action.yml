@@ -1,0 +1,33 @@
+name: PR triage
+description: >-
+  Advisory comment on each pull request: is review likely needed, and does
+  the change need a human's sign-off? Uses a decision model through your own key.
+author: Schalk Neethling
+inputs:
+  subq-api-key:
+    description: SubQ API key, passed from a repository secret. When empty (Dependabot or fork PRs), the Action logs a warning and exits without failing.
+    required: false
+  github-token:
+    description: Token for reading the PR and writing the comment. Needs pull-requests write and contents read.
+    required: false
+    default: ${{ github.token }}
+  config-path:
+    description: Path of the JSON config file, read from the default branch.
+    required: false
+    default: .github/pr-triage.json
+  model:
+    description: SubQ model to use. Keep it pinned so results stay comparable.
+    required: false
+    default: subq-snap-1.3
+outputs:
+  human-signoff:
+    description: "true when a human should sign off on the change"
+  review-needed:
+    description: "true when a careful reviewer would likely find problems"
+  review-probability:
+    description: Calibrated probability that review is needed, empty when the model gave no answer
+  risk:
+    description: "Overall risk: low, medium or high"
+runs:
+  using: node24
+  main: dist/index.js

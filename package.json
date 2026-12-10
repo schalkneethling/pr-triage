@@ -1,0 +1,29 @@
+{
+  "name": "pr-triage",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Evaluation harness for a PR review-triage decision model",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "mine": "varlock run -- node src/cli.ts mine",
+    "label": "node src/cli.ts label",
+    "features": "node src/cli.ts features",
+    "decide": "varlock run -- node src/cli.ts decide",
+    "report": "node src/cli.ts report",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "esbuild src/action/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/index.js",
+    "preview": "varlock run -- node src/action/preview.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@varlock/1password-plugin": "2.0.7",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "varlock": "1.26.0",
+    "vitest": "5.1.2"
+  }
+}
