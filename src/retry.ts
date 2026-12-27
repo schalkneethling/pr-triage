@@ -44,3 +44,23 @@ export async function mapLimit<T, R>(
   await Promise.all(workers);
   return results;
 }
+
+export type Limiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/** Returns a function that runs what it is given with at most `limit` running at once, across every caller. */
+export function createLimiter(limit: number): Limiter {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (fn) => {
+    if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running++;
+    try {
+      return await fn();
+    } finally {
+      // Hand the slot straight to the next waiter, so `running` never dips below what is in flight.
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
+}

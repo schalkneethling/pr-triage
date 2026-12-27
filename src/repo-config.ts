@@ -61,3 +61,52 @@ export const eslintConfig: RepoConfig = {
   docsPaths: ["docs/**", "**/*.md", "**/*.markdown"],
   protectedPaths: [],
 };
+
+/**
+ * A repository evaluated on the generic default paths, which is how a new
+ * adopter of the Action starts.
+ */
+function onDefaultPaths(owner: string, name: string, historySince: string, evalSince: string): RepoConfig {
+  return { owner, name, historySince, evalSince, ...DEFAULT_PATHS };
+}
+
+/**
+ * Every repository the harness can evaluate. Beyond eslint, each was chosen
+ * with `screen` for a file type eslint lacks. Evaluation windows are sized to
+ * about 1,500 PRs written by people, eslint's size, so the busy repositories
+ * have short windows and the quiet ones long windows. History starts six
+ * months before evaluation for the three busy repositories and a year before
+ * for the two quiet ones.
+ */
+export const REPOS: readonly RepoConfig[] = [
+  eslintConfig,
+  // HTML templates and Sass: two design systems, each small alone.
+  onDefaultPaths("alphagov", "govuk-frontend", "2021-01-01T00:00:00Z", "2022-01-01T00:00:00Z"),
+  onDefaultPaths("uswds", "uswds", "2019-01-01T00:00:00Z", "2020-01-01T00:00:00Z"),
+  // TypeScript with some Sass, in a large application.
+  onDefaultPaths("WordPress", "gutenberg", "2026-05-10T00:00:00Z", "2026-11-10T00:00:00Z"),
+  // Go with HTML templates.
+  onDefaultPaths("go-gitea", "gitea", "2026-01-15T00:00:00Z", "2026-07-15T00:00:00Z"),
+  // Rust.
+  onDefaultPaths("bevyengine", "bevy", "2025-10-20T00:00:00Z", "2026-04-20T00:00:00Z"),
+];
+
+const SLUG = /^([\w.-]+)\/([\w.-]+)$/;
+
+/** Split "owner/name", or throw when the text is not a repository slug. */
+export function parseSlug(slug: string): { owner: string; name: string } {
+  const match = SLUG.exec(slug);
+  if (!match) throw new Error(`"${slug}" is not a repository in the form owner/name.`);
+  return { owner: match[1]!, name: match[2]! };
+}
+
+/** The evaluation config for "owner/name", or throw when the harness has none. */
+export function repoConfig(slug: string): RepoConfig {
+  const { owner, name } = parseSlug(slug);
+  const found = REPOS.find((repo) => repo.owner === owner && repo.name === name);
+  if (!found) {
+    const known = REPOS.map((repo) => `${repo.owner}/${repo.name}`).join(", ");
+    throw new Error(`No evaluation config for ${slug}. Add one to REPOS in src/repo-config.ts. Known: ${known}.`);
+  }
+  return found;
+}

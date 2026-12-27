@@ -2,20 +2,28 @@ import type { GitHubClient } from "./github.ts";
 import { HttpError } from "./github.ts";
 import type { RepoConfig } from "./repo-config.ts";
 import type { DiffRecord, MinedPr, MinedReview, ReviewState } from "./types.ts";
-import { appendJsonl, readJsonl, paths, writeJson, writeText } from "./store.ts";
+import { appendJsonl, dataPaths, readJsonl, writeJson, writeText } from "./store.ts";
 import { mapLimit } from "./retry.ts";
 import { isEvalCandidate, firstReviewCommit } from "./labels.ts";
 
-const PR_QUERY = `
+/** A page of merged PRs, newest first, with `fields` selected on each. */
+const prQuery = (pageSize: number, fields: string) => `
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: MERGED, orderBy: {field: CREATED_AT, direction: DESC}, first: 50, after: $after) {
+    pullRequests(states: MERGED, orderBy: {field: CREATED_AT, direction: DESC}, first: ${pageSize}, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes {
+      nodes { ${fields} }
+    }
+  }
+}`;
+
+const PR_FIELDS = `
         number title body createdAt mergedAt authorAssociation
         author { login __typename }
         baseRefOid headRefOid
-        mergeCommit { oid }
+        mergeCommit { oid }`;
+
+const REVIEW_FIELDS = `
         reviews(first: 100) {
           nodes {
             author { login __typename }
@@ -23,11 +31,16 @@ query($owner: String!, $name: String!, $after: String) {
             commit { oid }
             comments { totalCount }
           }
-        }
-      }
-    }
-  }
-}`;
+        }`;
+
+/**
+ * Reviews make a page about fifty times dearer against GitHub's GraphQL
+ * budget, because each review's comment count is charged as its own lookup.
+ * Only PRs in the evaluation window need them; older PRs feed the author
+ * history and revert detection, which read no reviews.
+ */
+const EVAL_QUERY = prQuery(50, PR_FIELDS + REVIEW_FIELDS);
+const HISTORY_QUERY = prQuery(100, PR_FIELDS);
 
 interface Actor {
   login: string;
@@ -45,7 +58,8 @@ interface PrNode {
   baseRefOid: string;
   headRefOid: string;
   mergeCommit: { oid: string } | null;
-  reviews: {
+  /** Absent on PRs fetched with HISTORY_QUERY. */
+  reviews?: {
     nodes: {
       author: Actor | null;
       state: ReviewState;
@@ -71,7 +85,7 @@ export function isBot(actor: Actor | null): boolean {
 }
 
 export function toMinedPr(node: PrNode): MinedPr {
-  const reviews: MinedReview[] = node.reviews.nodes.map((review) => ({
+  const reviews: MinedReview[] = (node.reviews?.nodes ?? []).map((review) => ({
     author: review.author?.login ?? "ghost",
     authorIsBot: isBot(review.author),
     state: review.state,
@@ -95,12 +109,18 @@ export function toMinedPr(node: PrNode): MinedPr {
   };
 }
 
-/** Every merged PR created on or after `config.historySince`, newest first. */
+/**
+ * Every merged PR created on or after `config.historySince`, newest first.
+ * PRs created before `config.evalSince` come without reviews, except the few
+ * that share a page with the last evaluation PRs.
+ */
 export async function minePrs(client: GitHubClient, config: RepoConfig): Promise<MinedPr[]> {
   const prs: MinedPr[] = [];
   let after: string | null = null;
   for (;;) {
-    const page: PrPage = await client.graphql<PrPage>(PR_QUERY, {
+    // Newest first, so once one PR is older than the window, all later ones are.
+    const inHistory = (prs.at(-1)?.createdAt ?? config.evalSince) < config.evalSince;
+    const page: PrPage = await client.graphql<PrPage>(inHistory ? HISTORY_QUERY : EVAL_QUERY, {
       owner: config.owner,
       name: config.name,
       after,
@@ -159,6 +179,7 @@ async function fetchDiff(client: GitHubClient, config: RepoConfig, pr: MinedPr):
 }
 
 export async function mine(client: GitHubClient, config: RepoConfig): Promise<void> {
+  const paths = dataPaths(config);
   const prs = await minePrs(client, config);
   await writeJson(paths.prs, prs);
 

@@ -7,12 +7,11 @@ import { DecisionError, type Answer, type DecisionProvider } from "./providers/t
 import { buildState, PROMPT_VERSION, QUESTIONS } from "./questions.ts";
 import type { RepoConfig } from "./repo-config.ts";
 import { mapLimit } from "./retry.ts";
-import { appendJsonl, exists, paths, readJson, readJsonl, writeJson, writeJsonl } from "./store.ts";
+import { appendJsonl, dataPaths, exists, readJson, readJsonl, writeJson, writeJsonl, type RepoRef } from "./store.ts";
 import type { DiffRecord, FeatureRow, Label, MinedPr } from "./types.ts";
-import { join } from "node:path";
-import { DATA_DIR } from "./store.ts";
 
 export async function runLabel(config: RepoConfig): Promise<Label[]> {
+  const paths = dataPaths(config);
   const prs = await readJson<MinedPr[]>(paths.prs);
   const reverts = findReverts(prs, config);
   const labels = prs.filter((pr) => isEvalCandidate(pr, config)).map((pr) => labelPr(pr, reverts.get(pr.number)));
@@ -23,6 +22,7 @@ export async function runLabel(config: RepoConfig): Promise<Label[]> {
 }
 
 export async function runFeatures(config: RepoConfig): Promise<FeatureRow[]> {
+  const paths = dataPaths(config);
   const prs = await readJson<MinedPr[]>(paths.prs);
   const diffs = new Map((await readJsonl<DiffRecord>(paths.diffIndex)).map((r) => [r.number, r]));
   const rows: FeatureRow[] = [];
@@ -58,8 +58,6 @@ export interface StoredDecision {
   answers: Record<string, Answer>;
 }
 
-const errorsPath = () => join(DATA_DIR, "decision-errors.jsonl");
-
 /**
  * Ask the provider every question for each PR and cache the answers. Newest
  * PRs go first, because they form the test split. Failures are logged and
@@ -70,6 +68,7 @@ export async function runDecide(
   config: RepoConfig,
   options: { limit?: number; concurrency?: number } = {},
 ): Promise<void> {
+  const paths = dataPaths(config);
   const prs = new Map((await readJson<MinedPr[]>(paths.prs)).map((pr) => [pr.number, pr]));
   const rows = (await readJsonl<FeatureRow>(paths.features)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const todo: FeatureRow[] = [];
@@ -116,7 +115,7 @@ export async function runDecide(
           continue;
         }
         failed++;
-        await appendJsonl(errorsPath(), {
+        await appendJsonl(paths.decisionErrors, {
           number: row.number,
           at: new Date().toISOString(),
           error: error instanceof Error ? error.message : String(error),
@@ -130,7 +129,8 @@ export async function runDecide(
   console.error(`done: ${done - failed} decided, ${failed} failed`);
 }
 
-export async function loadDecisions(model: string, numbers: readonly number[]): Promise<Map<number, StoredDecision>> {
+export async function loadDecisions(repo: RepoRef, model: string, numbers: readonly number[]): Promise<Map<number, StoredDecision>> {
+  const paths = dataPaths(repo);
   const decisions = new Map<number, StoredDecision>();
   for (const number of numbers) {
     const path = paths.decision(model, PROMPT_VERSION, number);

@@ -10,7 +10,7 @@ import {
   thresholdForRecall,
   thresholdForReviewRate,
 } from "../src/metrics.ts";
-import { splitByTime } from "../src/report.ts";
+import { splitByTime } from "../src/split.ts";
 
 describe("auroc", () => {
   it("is 1 for a perfect ranking, 0.5 for ties, and handles ties by averaging", () => {
@@ -83,7 +83,7 @@ describe("logistic regression", () => {
 describe("splitByTime", () => {
   it("keeps the newest PRs for testing", () => {
     const examples = Array.from({ length: 10 }, (_, i) => ({ row: { createdAt: `2024-01-${String(10 - i).padStart(2, "0")}` } }));
-    const split = splitByTime(examples);
+    const split = splitByTime(examples, (example) => example.row.createdAt);
     expect(split.train.length).toBe(6);
     expect(split.test.map((e) => e.row.createdAt)).toEqual(["2024-01-09", "2024-01-10"]);
   });

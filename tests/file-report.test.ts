@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import type { ChangedFile, PrFiles } from "../src/commented-files.ts";
+import { fittedOrdering } from "../src/file-model.ts";
+import {
+  averagedOrderingName,
+  averageRanks,
+  combinedOrderingName,
+  decisionOrderingName,
+  FITTED_ELSEWHERE,
+  FITTED_HERE,
+  renderFileDecisions,
+} from "../src/file-report.ts";
+import { evaluate, ORDERINGS, type RankedPr } from "../src/orderings.ts";
+import { DEFAULT_PATHS } from "../src/repo-config.ts";
+
+describe("averageRanks", () => {
+  it("scores each file by its mean position across the lists, 1 for first and 0 for last", () => {
+    // Positions in the first list: 0, 1, 0.5. In the second: 0.5, 1, 0.
+    expect(averageRanks([[0.9, 0.1, 0.5], [0.2, 0.1, 0.9]])).toEqual([0.75, 0, 0.75]);
+  });
+
+  it("gives tied files the same position", () => {
+    expect(averageRanks([[1, 1, 0]])).toEqual([0.75, 0.75, 0]);
+  });
+
+  it("scores the only file of a list 1", () => {
+    expect(averageRanks([[5], [2]])).toEqual([1]);
+  });
+});
+
+describe("renderFileDecisions", () => {
+  const file = (path: string, commented: boolean): ChangedFile => ({
+    path,
+    previousPath: null,
+    status: "modified",
+    additions: 10,
+    deletions: 0,
+    commented,
+  });
+  const pr = (number: number): PrFiles => ({
+    number,
+    createdAt: `2024-03-0${number}T00:00:00Z`,
+    mergedAt: `2024-03-0${number}T12:00:00Z`,
+    files: [file("a.ts", false), file("b.ts", true), file("c.ts", false), file("d.ts", false), file("e.ts", false)],
+  });
+  const names = [
+    FITTED_HERE,
+    FITTED_ELSEWHERE,
+    decisionOrderingName("whole-pr", "comment"),
+    decisionOrderingName("whole-pr", "judgement"),
+    averagedOrderingName("whole-pr"),
+    combinedOrderingName("whole-pr"),
+  ];
+  // The baselines put the commented file last; every Snap ordering puts it first.
+  const baseline = [0.9, 0.1, 0.8, 0.7, 0.6];
+  const snap = [0.1, 0.9, 0.2, 0.3, 0.4];
+  const items: RankedPr[] = [1, 2].map((number) => ({
+    pr: pr(number),
+    context: {
+      config: DEFAULT_PATHS,
+      historyRates: [0, 0, 0, 0, 0],
+      predictions: Object.fromEntries(names.map((name, index) => [name, index < 2 ? baseline : snap])),
+    },
+  }));
+  const results = evaluate(items, 1, [...ORDERINGS, ...names.map(fittedOrdering)]);
+  const pooled = { slug: "all", usablePrs: 2, results };
+  const text = renderFileDecisions({
+    part: "test",
+    model: "subq-snap-1.3",
+    variants: ["whole-pr"],
+    pooled,
+    repositories: [{ slug: "o/r", usablePrs: 2, results }],
+    unanswered: 1,
+    usage: [{ variant: "whole-pr", prs: 2, requests: 2, inputTokens: 12_345, cutFiles: 0 }],
+  });
+
+  it("says which PRs and variants it scores", () => {
+    expect(text).toContain("Scored on 2 PRs: the test part");
+    expect(text).toContain("1 more PRs have no answers yet and are left out.");
+    expect(text).toContain("with the whole PR in one request.");
+    expect(text).not.toContain("one file per request");
+  });
+
+  it("compares every Snap ordering with both fitted baselines, PR by PR", () => {
+    for (const name of names.slice(2)) {
+      expect(text).toContain(`| ${name} | +1.00 ± 0.00 | +1.00 ± 0.00 |`);
+    }
+    expect(text).toContain(`| Ordering | Against "${FITTED_HERE}" | Against "${FITTED_ELSEWHERE}" |`);
+  });
+
+  it("reports what the answers cost", () => {
+    expect(text).toContain("| whole PR | 2 | 2 | 12,345 | 0 |");
+  });
+});

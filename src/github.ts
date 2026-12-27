@@ -1,4 +1,4 @@
-import { backoffDelay, withRetry } from "./retry.ts";
+import { backoffDelay, sleep, withRetry } from "./retry.ts";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -34,13 +34,19 @@ export interface GitHubClientOptions {
   apiUrl?: string;
   userAgent?: string;
   fetch?: typeof fetch;
+  /** Replaces the real wait between attempts; tests pass one that returns at once. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** How many times a GraphQL query waits for the rate limit to reset before giving up. */
+const GRAPHQL_LIMIT_WAITS = 2;
 
 export class GitHubClient {
   readonly #token: string;
   readonly #apiUrl: string;
   readonly #userAgent: string;
   readonly #fetch: typeof fetch;
+  readonly #sleep: (ms: number) => Promise<void>;
 
   constructor(token: string, options: GitHubClientOptions = {}) {
     if (!token) throw new Error("The GitHub token is empty.");
@@ -48,19 +54,25 @@ export class GitHubClient {
     this.#apiUrl = (options.apiUrl ?? "https://api.github.com").replace(/\/$/, "");
     this.#userAgent = options.userAgent ?? "pr-triage";
     this.#fetch = options.fetch ?? fetch;
+    this.#sleep = options.sleep ?? sleep;
   }
 
-  async #request(path: string, init: RequestInit & { accept: string }): Promise<Response> {
+  /**
+   * `repeatable` says the request changes nothing, so sending it twice is
+   * safe. GET requests are; a POST is only when the caller says so.
+   */
+  async #request(path: string, init: RequestInit & { accept: string; repeatable?: boolean }): Promise<Response> {
+    const { repeatable = init.method !== "POST", ...request } = init;
     return withRetry(
       async () => {
         const response = await this.#fetch(`${this.#apiUrl}${path}`, {
-          ...init,
+          ...request,
           headers: {
-            accept: init.accept,
+            accept: request.accept,
             authorization: `Bearer ${this.#token}`,
             "x-github-api-version": "2022-11-28",
             "user-agent": this.#userAgent,
-            ...(init.body ? { "content-type": "application/json" } : {}),
+            ...(request.body ? { "content-type": "application/json" } : {}),
           },
         });
         if (response.ok) return response;
@@ -72,25 +84,41 @@ export class GitHubClient {
         attempts: 6,
         baseDelayMs: 1000,
         maxDelayMs: 60_000,
-        // A POST may have been applied before a 5xx or a dropped connection, so
-        // retrying could post twice. Retry it only when GitHub said "wait".
-        retryDelay: init.method === "POST" ? (error) => (error instanceof HttpError ? error.retryAfterMs : null) : retryDelay,
+        sleep: this.#sleep,
+        // A request that writes may have been applied before a 5xx or a dropped
+        // connection, so retrying could write twice. Retry it only when GitHub
+        // said "wait".
+        retryDelay: repeatable ? retryDelay : (error) => (error instanceof HttpError ? error.retryAfterMs : null),
       },
     );
   }
 
+  /**
+   * Run a GraphQL query. It must only read: a failed attempt is sent again.
+   * GraphQL has its own hourly budget, and GitHub reports an empty one as
+   * errors in a 200 response with the usual rate-limit headers, so the query
+   * waits for the reset and runs again.
+   */
   async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-    const response = await this.#request("/graphql", {
-      method: "POST",
-      accept: "application/json",
-      body: JSON.stringify({ query, variables }),
-    });
-    const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
-    if (payload.errors?.length) {
-      throw new Error(`GraphQL: ${payload.errors.map((e) => e.message).join("; ")}`);
+    if (/^\s*(mutation|subscription)\b/.test(query)) throw new Error("graphql() only runs queries, because it retries them.");
+    for (let waits = 0; ; waits++) {
+      const response = await this.#request("/graphql", {
+        method: "POST",
+        repeatable: true,
+        accept: "application/json",
+        body: JSON.stringify({ query, variables }),
+      });
+      const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
+      if (payload.errors?.length) {
+        const wait = waits < GRAPHQL_LIMIT_WAITS ? rateLimitWait(response) : null;
+        if (wait === null) throw new Error(`GraphQL: ${payload.errors.map((e) => e.message).join("; ")}`);
+        console.error(`GitHub's GraphQL rate limit is used up; waiting ${Math.ceil(wait / 60_000)} min for it to reset`);
+        await this.#sleep(wait);
+        continue;
+      }
+      if (!payload.data) throw new Error("GraphQL response had no data");
+      return payload.data;
     }
-    if (!payload.data) throw new Error("GraphQL response had no data");
-    return payload.data;
   }
 
   async getText(path: string, accept: string): Promise<string> {
