@@ -185,3 +185,5 @@ Every input must be something a bot could have seen when the PR first asked for 
 npm run typecheck
 npm test
 ```
+
+CI runs both on every pull request and on `main`, then runs `npm run build` and fails when the committed `dist/index.js` differs from the result. Run `npm run build` and commit the bundle whenever you change code the Action uses.
