@@ -23,8 +23,11 @@ const PR_FIELDS = `
         baseRefOid headRefOid
         mergeCommit { oid }`;
 
+/** The most reviews mined per PR. A PR with this many may have more that were not fetched. */
+export const MAX_REVIEWS = 100;
+
 const REVIEW_FIELDS = `
-        reviews(first: 100) {
+        reviews(first: ${MAX_REVIEWS}) {
           nodes {
             author { login __typename }
             state submittedAt
@@ -138,8 +141,8 @@ export async function minePrs(client: GitHubClient, config: RepoConfig): Promise
     if (reachedEnd || !pageInfo.hasNextPage) break;
     after = pageInfo.endCursor;
   }
-  if (prs.some((pr) => pr.reviews.length === 100)) {
-    console.error("warning: some PRs have 100+ reviews; later reviews were not fetched");
+  if (prs.some((pr) => pr.reviews.length >= MAX_REVIEWS)) {
+    console.error(`warning: some PRs have ${MAX_REVIEWS}+ reviews; later reviews were not fetched`);
   }
   return prs;
 }

@@ -88,6 +88,28 @@ describe("buildFileRequests", () => {
     expect(requests.flatMap((request) => request.asked).sort()).toEqual([0, 1]);
   });
 
+  it("keeps as much of a cut file as fits, however unevenly its text escapes", () => {
+    // The quotes take two characters each in JSON, so the end of this file costs twice what its start does.
+    const line = "x".repeat(20_000) + '"'.repeat(80_000);
+    const uneven = parseUnifiedDiff(`diff --git a/lib/q.js b/lib/q.js\n--- a/lib/q.js\n+++ b/lib/q.js\n@@ -1 +1 @@\n+${line}\n`);
+    const charBudget = 30_000;
+    const { requests, cut } = buildFileRequests({ ...base, files: uneven, charBudget });
+    expect(cut).toEqual([0]);
+    const used = requestChars(requests[0]!);
+    expect(used).toBeLessThanOrEqual(charBudget);
+    expect(charBudget - used).toBeLessThan(20);
+  });
+
+  it("never cuts a file in the middle of a character", () => {
+    const emoji = parseUnifiedDiff(`diff --git a/lib/e.js b/lib/e.js\n--- a/lib/e.js\n+++ b/lib/e.js\n@@ -1 +1 @@\n+${"😀".repeat(20_000)}\n`);
+    for (const charBudget of [9_000, 9_001, 9_002, 9_003]) {
+      const { requests } = buildFileRequests({ ...base, files: emoji, charBudget });
+      const diff = requests[0]!.state.files.F1!.diff;
+      expect(diff.isWellFormed()).toBe(true);
+      expect(requestChars(requests[0]!)).toBeLessThanOrEqual(charBudget);
+    }
+  });
+
   it("keeps question names within SubQ's 100 characters", () => {
     expect(`${fileId(99_999)}_judgement`.length).toBeLessThanOrEqual(100);
   });

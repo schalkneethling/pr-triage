@@ -12,6 +12,9 @@ import { dataPaths, exists, readJson, writeJson, type RepoRef } from "./store.ts
  * involved.
  */
 
+/** The most changed files and review threads read per PR. Screening is an estimate, so the rest are not paged through. */
+const SCREEN_LIMIT = 100;
+
 const SCREEN_QUERY = `
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -20,8 +23,8 @@ query($owner: String!, $name: String!, $after: String) {
       nodes {
         number createdAt changedFiles
         author { login __typename }
-        files(first: 100) { nodes { path } }
-        reviewThreads(first: 100) {
+        files(first: ${SCREEN_LIMIT}) { nodes { path } }
+        reviewThreads(first: ${SCREEN_LIMIT}) {
           nodes {
             path
             comments(first: 1) { nodes { author { login __typename } } }
@@ -156,6 +159,8 @@ export interface ScreenSummary {
   /** Share of the files reviewers started threads on, of each kind. */
   commentedByKind: Record<FileKind, number>;
   commentedFiles: number;
+  /** PRs by people whose changed files or review threads were cut at the limit, so their numbers are incomplete. */
+  truncated: number;
 }
 
 const DAYS_PER_MONTH = 30.44;
@@ -200,6 +205,7 @@ export function summariseScreen(prs: readonly ScreenedPr[]): ScreenSummary {
     changedByKind: shares(human.flatMap((pr) => pr.paths)),
     commentedByKind: shares(commentedPaths),
     commentedFiles: commentedPaths.length,
+    truncated: human.filter((pr) => pr.changedFiles > SCREEN_LIMIT || pr.threads.length >= SCREEN_LIMIT).length,
   };
 }
 
@@ -225,6 +231,12 @@ export function renderScreen(rows: readonly { slug: string; summary: ScreenSumma
   ] as const) {
     out.push("", `${title}:`, "", `| Repository | ${FILE_KINDS.join(" | ")} |`, `|---|${FILE_KINDS.map(() => "---").join("|")}|`);
     for (const { slug, summary } of rows) out.push(`| ${slug} | ${FILE_KINDS.map((kind) => pct(pick(summary)[kind])).join(" | ")} |`);
+  }
+  for (const { slug, summary } of rows.filter((row) => row.summary.truncated > 0)) {
+    out.push(
+      "",
+      `${slug}: ${summary.truncated} of the sampled PRs have more than ${SCREEN_LIMIT} changed files or at least ${SCREEN_LIMIT} review threads. Only the first ${SCREEN_LIMIT} of each are counted.`,
+    );
   }
   return out.join("\n");
 }

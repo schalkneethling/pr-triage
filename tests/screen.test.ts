@@ -110,6 +110,19 @@ describe("summariseScreen", () => {
     expect(summariseScreen([])).toMatchObject({ sampled: 0, humanAuthored: 0, oldest: null, large: 0, usable: 0, humanPrsPerMonth: 0 });
   });
 
+  it("counts the PRs whose files or threads were cut at 100, and says so under the tables", () => {
+    const paths = Array.from({ length: 100 }, (_unused, i) => `src/${i}.ts`);
+    const manyFiles = screened({ number: 5, changedFiles: 250, paths });
+    const manyThreads = screened({ number: 6, threads: Array.from({ length: 100 }, () => thread("src/a.ts", "helper", true)) });
+    const cut = summariseScreen([manyFiles, manyThreads, screened({ number: 7 })]);
+    expect(cut.truncated).toBe(2);
+    expect(summary.truncated).toBe(0);
+    expect(renderScreen([{ slug: "o/r", summary: cut }])).toContain(
+      "o/r: 2 of the sampled PRs have more than 100 changed files or at least 100 review threads. Only the first 100 of each are counted.",
+    );
+    expect(renderScreen([{ slug: "o/r", summary }])).not.toContain("Only the first 100");
+  });
+
   it("renders one row per repository in each table", () => {
     const text = renderScreen([{ slug: "o/r", summary }]);
     expect(text.match(/^\| o\/r \|/gm)).toHaveLength(3);

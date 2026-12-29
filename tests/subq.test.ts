@@ -46,6 +46,24 @@ describe("SubQ provider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("tells the caller before every attempt, and sends nothing more once the caller refuses", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(503, { detail: { error_type: "unavailable", message: "down" } }));
+    const attempts: number[] = [];
+    const refused = new DecisionError("cap reached", { status: null, errorType: "request_cap", retryable: false });
+    const provider = createSubqProvider({
+      apiKey: "k",
+      fetch: fetchMock,
+      sleep: noSleep,
+      beforeAttempt: (attempt) => {
+        attempts.push(attempt);
+        if (attempt === 2) throw refused;
+      },
+    });
+    await expect(provider.decide(request)).rejects.toBe(refused);
+    expect(attempts).toEqual([0, 1, 2]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("does not retry a validation error", async () => {
     const fetchMock = vi.fn().mockResolvedValue(json(422, { detail: { error_type: "validation_error", message: "bad" } }));
     const provider = createSubqProvider({ apiKey: "k", fetch: fetchMock, sleep: noSleep });

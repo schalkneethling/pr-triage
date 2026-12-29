@@ -216,13 +216,20 @@ function createSubqProvider(options) {
     id: "subq",
     model,
     capabilities: { maxQuestions: 256, maxStateTokens: 393216 },
-    decide: (request) => withRetry(() => once(request), {
-      attempts: options.attempts ?? 6,
-      baseDelayMs: 1e3,
-      maxDelayMs: 6e4,
-      retryDelay: (error, attempt) => error instanceof DecisionError && error.retryable ? backoffDelay(attempt, 1e3, 6e4) : null,
-      ...options.sleep ? { sleep: options.sleep } : {}
-    })
+    decide: (request) => {
+      let attempt = 0;
+      const send = () => {
+        options.beforeAttempt?.(attempt++);
+        return once(request);
+      };
+      return withRetry(send, {
+        attempts: options.attempts ?? 6,
+        baseDelayMs: 1e3,
+        maxDelayMs: 6e4,
+        retryDelay: (error, attempt2) => error instanceof DecisionError && error.retryable ? backoffDelay(attempt2, 1e3, 6e4) : null,
+        ...options.sleep ? { sleep: options.sleep } : {}
+      });
+    }
   };
 }
 

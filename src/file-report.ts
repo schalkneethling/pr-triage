@@ -82,9 +82,10 @@ export function renderFitted(pooled: RepositoryOrderings, repositories: readonly
   return out.join("\n");
 }
 
-interface LoadedRepository {
+export interface LoadedRepository {
   slug: string;
   config: RepoConfig;
+  /** The repository's scorable PRs. */
   items: RankedPr[];
 }
 
@@ -115,8 +116,20 @@ function fittedOrderings(repositories: number): Ordering[] {
   return [fittedOrdering(FITTED_HERE), ...(repositories > 1 ? [fittedOrdering(FITTED_ELSEWHERE)] : [])];
 }
 
+/**
+ * Why a repository cannot have a baseline fitted, or null when it can. The
+ * oldest 60% of its scorable PRs train the model, and with fewer than two
+ * PRs that part is empty.
+ */
+function tooFewToFit({ slug, items }: LoadedRepository): string | null {
+  if (splitByTime(items, (item) => item.pr.createdAt).train.length > 0) return null;
+  return `${slug} has ${items.length} scorable PR${items.length === 1 ? "" : "s"}, too few to keep some for fitting and some for scoring`;
+}
+
 /** Fits both baselines for each repository and scores its held-out PRs with them. */
-function fitRepositories(loaded: readonly LoadedRepository[]): FittedSplit[] {
+export function fitRepositories(loaded: readonly LoadedRepository[]): FittedSplit[] {
+  const tooFew = loaded.map(tooFewToFit).filter((reason) => reason !== null);
+  if (tooFew.length) throw new Error(`${tooFew.join("; ")}. Mine more of its PRs, or leave the repository out.`);
   return loaded.map(({ slug, config, items }) => {
     const split = splitByTime(items, (item) => item.pr.createdAt);
     const model = fitFileModel(split.train);
@@ -132,12 +145,19 @@ function fitRepositories(loaded: readonly LoadedRepository[]): FittedSplit[] {
  * and the fitted baseline, on the newest fifth of each repository's.
  */
 export async function runOrderings(configs: readonly RepoConfig[]): Promise<string> {
-  const loaded = await loadRepositories(configs);
+  return orderingsReport(await loadRepositories(configs));
+}
+
+/** The report `runOrderings` writes, for repositories already loaded. */
+export function orderingsReport(loaded: readonly LoadedRepository[]): string {
   const everyItem = loaded.flatMap(({ items }) => items);
   const simple = renderOrderings(
     { slug: "all", usablePrs: everyItem.length, results: evaluate(everyItem) },
     loaded.map(({ slug, items }) => ({ slug, usablePrs: items.length, results: evaluate(items) })),
   );
+  // The orderings above need no fit, so they are still reported when a repository is too small for one.
+  const tooFew = loaded.map(tooFewToFit).filter((reason) => reason !== null);
+  if (tooFew.length) return `${simple}\n\n# A fitted baseline\n\nNot fitted: ${tooFew.join("; ")}.`;
 
   const orderings = [...ORDERINGS, ...fittedOrderings(loaded.length)];
   const splits = fitRepositories(loaded);

@@ -17,8 +17,9 @@ import {
 } from "../src/orderings.ts";
 import { DEFAULT_PATHS } from "../src/repo-config.ts";
 
-function file(path: string, lines: number, commented = false): ChangedFile {
-  return { path, previousPath: null, status: "modified", additions: lines, deletions: 0, commented };
+/** A commented file's thread started long before any PR here opened, unless `commentedAt` says otherwise. */
+function file(path: string, lines: number, commented = false, commentedAt = "2000-01-01T00:00:00Z"): ChangedFile {
+  return { path, previousPath: null, status: "modified", additions: lines, deletions: 0, commented, commentedAt: commented ? commentedAt : null };
 }
 
 function pr(files: ChangedFile[], overrides: Partial<PrFiles> = {}): PrFiles {
@@ -156,6 +157,23 @@ describe("commentHistoryRates", () => {
     // A file never seen leans on its folder: src/ has one commented file in two.
     expect(fresh).toBeGreaterThan(elsewhere!);
     expect(fresh).toBeGreaterThan(cold!);
+  });
+
+  it("leaves out a thread that started after the PR opened, even on a PR merged before it", () => {
+    const sameFiles = () => [file("src/hot.ts", 1), file("src/cold.ts", 1)];
+    const merged = pr([file("src/hot.ts", 5, true, "2024-01-20T00:00:00Z"), file("src/cold.ts", 5)], {
+      number: 1,
+      createdAt: "2024-01-01T00:00:00Z",
+      mergedAt: "2024-01-05T00:00:00Z",
+    });
+    const beforeThread = pr(sameFiles(), { number: 2, createdAt: "2024-01-10T00:00:00Z", mergedAt: "2024-01-12T00:00:00Z" });
+    const afterThread = pr(sameFiles(), { number: 3, createdAt: "2024-01-25T00:00:00Z", mergedAt: "2024-01-26T00:00:00Z" });
+    const late = commentHistoryRates([merged, beforeThread, afterThread]);
+
+    const [hotBefore, coldBefore] = late.get(2)!;
+    expect(hotBefore).toBe(coldBefore);
+    const [hotAfter, coldAfter] = late.get(3)!;
+    expect(hotAfter).toBeGreaterThan(coldAfter!);
   });
 });
 

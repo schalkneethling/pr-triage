@@ -105,7 +105,7 @@ Locally the 1Password desktop app authorises each run, so no service account is 
 
 ## Evaluation harness
 
-Run the steps in order. Each step works on one repository and caches its output in `data/<owner>/<name>/` (ignored by git), so a rerun only does what is missing. The repository is eslint/eslint unless you pass one that `REPOS` in `src/repo-config.ts` lists, for example `npm run label -- --repo owner/name`.
+Run the steps in order. Each step works on one repository and caches its output in `data/<owner>/<name>/` (ignored by git), so a rerun only does what is missing. A cache from before there was one folder per repository sits directly in `data/` and is not found. Move its contents into `data/eslint/eslint/` to keep using it, including the model's answers already paid for. The repository is eslint/eslint unless you pass one that `REPOS` in `src/repo-config.ts` lists, for example `npm run label -- --repo owner/name`.
 
 ```bash
 npm run mine       # merged PRs in the history window; reviews and diffs for the evaluation window
@@ -131,7 +131,7 @@ The second half of the report is the fitted baseline: a logistic regression over
 
 ### Asking the model about each file
 
-`npm run decide-files -- --variant whole-pr --max-requests 251` asks Snap two yes/no questions about every changed file of the held-out PRs: would a reviewer leave an inline comment on it, and does it hold a decision that tests, type checks and linters cannot confirm. `--variant whole-pr` sends each PR in one request with two questions per file; `--variant one-file` sends one request per file. Lockfiles and binary files get no question and score zero. `--max-requests` is required, because every request costs money: the run stops before a PR it cannot finish within that number. `--part test` switches from the calibration part to the test part. Answers are cached per PR and variant, so a second run sends only what is missing.
+`npm run decide-files -- --variant whole-pr --max-requests 251` asks Snap two yes/no questions about every changed file of the held-out PRs: would a reviewer leave an inline comment on it, and does it hold a decision that tests, type checks and linters cannot confirm. `--variant whole-pr` sends two questions per file and usually one request per PR. It splits a PR over several requests when the PR has more than 128 files to ask about, which is Snap's limit of 256 questions, or more text than one request holds. `--variant one-file` sends one request per file. Lockfiles and binary files get no question and score zero. `--max-requests` is required, because every request costs money. The run does not start a PR it cannot finish within that number. A request sent again after a rate limit or a server error counts too, and when none is left the PR fails and is asked again on the next run. `--part test` switches from the calibration part to the test part. Answers are cached per PR and variant, so a second run sends only what is missing.
 
 `npm run report-files` scores those answers with the same measures as `orderings`, next to the simple orderings and the fitted baseline, on the PRs that have answers in both variants. Besides one ordering per answer, it scores the mean of the two answers, and that mean combined with the baseline fitted on the other repositories. `--variant whole-pr` scores one variant alone, and `--part test` scores the test part. It writes `data/file-decisions-calibration.md` or `data/file-decisions-test.md`.
 

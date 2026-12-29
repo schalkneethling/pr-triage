@@ -6,7 +6,8 @@ import { evaluate, ORDERINGS, rankedPrs, readingOrder, type OrderingResult, type
 import { DEFAULT_PATHS } from "../src/repo-config.ts";
 
 function file(path: string, overrides: Partial<ChangedFile> = {}): ChangedFile {
-  return { path, previousPath: null, status: "modified", additions: 10, deletions: 0, commented: false, ...overrides };
+  const merged = { path, previousPath: null, status: "modified" as const, additions: 10, deletions: 0, commented: false, ...overrides };
+  return { ...merged, commentedAt: merged.commented ? "2000-01-01T00:00:00Z" : null };
 }
 
 function pr(number: number, files: ChangedFile[]): PrFiles {

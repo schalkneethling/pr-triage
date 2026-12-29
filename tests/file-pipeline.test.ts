@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseUnifiedDiff } from "../src/diff.ts";
 import { averagedFileScores, decideFiles, fileScores, RequestBudget, type StoredFileDecision } from "../src/file-pipeline.ts";
+import { createSubqProvider } from "../src/providers/subq.ts";
 import { DecisionError, type Answer, type DecisionProvider, type DecisionRequest } from "../src/providers/types.ts";
 import { createLimiter } from "../src/retry.ts";
 
@@ -76,6 +77,42 @@ describe("decideFiles", () => {
     const outOfCredits = new DecisionError("no credits", { status: 402, errorType: "insufficient_credits", retryable: false });
     const { provider } = fakeProvider(() => outOfCredits);
     await expect(decideFiles(provider, pr, "whole-pr", new RequestBudget(10), run)).rejects.toBe(outOfCredits);
+  });
+});
+
+describe("RequestBudget", () => {
+  it("charges each attempt after a request's first, which decideFiles has already set aside", () => {
+    const budget = new RequestBudget(2);
+    expect(budget.take(1)).toBe(true);
+    budget.chargeAttempt(0);
+    expect(budget.left).toBe(1);
+    budget.chargeAttempt(1);
+    expect(budget.left).toBe(0);
+  });
+
+  it("refuses a further attempt once nothing is left, with an error that is not retried", () => {
+    const budget = new RequestBudget(1);
+    budget.take(1);
+    const error = (() => {
+      try {
+        budget.chargeAttempt(1);
+        return null;
+      } catch (thrown) {
+        return thrown;
+      }
+    })();
+    expect(error).toBeInstanceOf(DecisionError);
+    expect(error).toMatchObject({ errorType: "request_cap", retryable: false });
+  });
+
+  it("stops the SubQ provider from sending a request again once the cap is reached", async () => {
+    const budget = new RequestBudget(1);
+    const unavailable = () => new Response(JSON.stringify({ detail: { error_type: "unavailable", message: "down" } }), { status: 503 });
+    const fetchMock = vi.fn(async () => unavailable());
+    const provider = createSubqProvider({ apiKey: "k", fetch: fetchMock, sleep: async () => {}, beforeAttempt: budget.chargeAttempt });
+    await expect(decideFiles(provider, pr, "whole-pr", budget, run)).rejects.toMatchObject({ errorType: "request_cap" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(budget.left).toBe(0);
   });
 });
 

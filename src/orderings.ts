@@ -205,19 +205,28 @@ interface Tally {
 
 const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
+/** Something that happened to a file in an earlier PR: the PR merged, or a thread started on the file after that. */
+interface HistoryEvent {
+  at: string;
+  file: ChangedFile;
+  touched: 0 | 1;
+  commented: 0 | 1;
+}
+
 /**
  * For each PR, the rate at which each of its files drew a reviewer thread in
- * PRs that merged before this one opened, so nothing from the future leaks
- * in. A file with little history leans on its folder's rate, and a folder
- * with little history on the repository's.
+ * PRs that merged before this one opened. Only threads that had started by
+ * then count, so nothing from the future leaks in: a thread can start after
+ * its PR merged. A file with little history leans on its folder's rate, and a
+ * folder with little history on the repository's.
  */
 export function commentHistoryRates(prs: readonly PrFiles[]): Map<number, number[]> {
   const byPath = new Map<string, Tally>();
   const byFolder = new Map<string, Tally>();
   const overall: Tally = { touched: 0, commented: 0 };
-  const count = (tally: Tally, file: ChangedFile) => {
-    tally.touched++;
-    if (file.commented) tally.commented++;
+  const count = (tally: Tally, event: HistoryEvent) => {
+    tally.touched += event.touched;
+    tally.commented += event.commented;
   };
   const tallyIn = (map: Map<string, Tally>, key: string): Tally => {
     let tally = map.get(key);
@@ -227,17 +236,27 @@ export function commentHistoryRates(prs: readonly PrFiles[]): Map<number, number
   const smoothed = (tally: Tally | undefined, fallback: number) =>
     ((tally?.commented ?? 0) + HISTORY_PRIOR * fallback) / ((tally?.touched ?? 0) + HISTORY_PRIOR);
 
-  const merged = [...prs].sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
+  // A file counts as touched when its PR merges. It counts as commented then too, unless its thread started later.
+  const events = prs
+    .flatMap((pr) =>
+      pr.files.flatMap((file): HistoryEvent[] => {
+        const late = file.commentedAt !== null && file.commentedAt > pr.mergedAt;
+        return [
+          { at: pr.mergedAt, file, touched: 1, commented: file.commented && !late ? 1 : 0 },
+          ...(late ? [{ at: file.commentedAt!, file, touched: 0 as const, commented: 1 as const }] : []),
+        ];
+      }),
+    )
+    .sort((a, b) => a.at.localeCompare(b.at));
   const opened = [...prs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const rates = new Map<number, number[]>();
   let next = 0;
   for (const pr of opened) {
-    for (; next < merged.length && merged[next]!.mergedAt < pr.createdAt; next++) {
-      for (const file of merged[next]!.files) {
-        count(tallyIn(byPath, file.path), file);
-        count(tallyIn(byFolder, folderOf(file.path)), file);
-        count(overall, file);
-      }
+    for (; next < events.length && events[next]!.at < pr.createdAt; next++) {
+      const event = events[next]!;
+      count(tallyIn(byPath, event.file.path), event);
+      count(tallyIn(byFolder, folderOf(event.file.path)), event);
+      count(overall, event);
     }
     const repositoryRate = overall.touched ? overall.commented / overall.touched : 0;
     rates.set(

@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { FILE_VARIANTS, runFileDecide, type FileVariant } from "./file-pipeline.ts";
+import { FILE_VARIANTS, RequestBudget, runFileDecide, type FileVariant } from "./file-pipeline.ts";
 import { runFileDecisionReport, runOrderings } from "./file-report.ts";
 import { GitHubClient } from "./github.ts";
 import { mine } from "./mine.ts";
@@ -37,7 +37,8 @@ Commands:
              PRs of the repositories named after it (default: all that have a
              config). Needs SUBQ_API_KEY, and each request costs money
              --variant <name>      whole-pr (one request per PR) or one-file
-             --max-requests <n>    the most requests this run may send (required)
+             --max-requests <n>    the most requests this run may send, retries
+                                   included (required)
              --part <name>         calibration (default) or test
              --limit <n>           decide at most n PRs per repository
              --concurrency <n>     requests in flight (default 4)
@@ -128,11 +129,14 @@ switch (positionals[0]) {
     if (!Number.isInteger(maxRequests) || maxRequests < 1) {
       throw new Error("--max-requests is required: the most requests this run may send, as a whole number.");
     }
+    const budget = new RequestBudget(maxRequests);
     // A PR's answers are stored only when all its requests succeed, so wait out rate limits for longer than the default.
-    await runFileDecide(createSubqProvider({ apiKey: process.env.SUBQ_API_KEY ?? "", attempts: 10 }), configsNamed(positionals.slice(1)), {
+    // Every retry is a request too, so the provider charges it to the same budget.
+    const provider = createSubqProvider({ apiKey: process.env.SUBQ_API_KEY ?? "", attempts: 10, beforeAttempt: budget.chargeAttempt });
+    await runFileDecide(provider, configsNamed(positionals.slice(1)), {
       part: heldOutPart(),
       variant,
-      maxRequests,
+      budget,
       ...(values.limit ? { limit: Number(values.limit) } : {}),
       ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     });

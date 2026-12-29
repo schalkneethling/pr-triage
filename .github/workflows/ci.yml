@@ -43,6 +43,10 @@ jobs:
       - name: Build
         run: npm run build
 
-      # dist/index.js is what users of the Action run, so it must match the source.
+      # dist/index.js is what users of the Action run, so it must be committed and match the source.
+      # The first command fails when the bundle is not tracked: a deleted bundle that the build
+      # step recreated is untracked, and git diff does not report untracked files.
       - name: Check the committed bundle is up to date
-        run: git diff --exit-code -- dist
+        run: |
+          git ls-files --error-unmatch dist/index.js
+          git diff --exit-code -- dist

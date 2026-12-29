@@ -24,6 +24,12 @@ export interface SubqOptions {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   attempts?: number;
+  /**
+   * Called before each HTTP attempt of a request, with 0 for the first and 1
+   * for the first retry. Throw to stop that attempt from being sent, which is
+   * how a caller caps the requests a run may send.
+   */
+  beforeAttempt?: (attempt: number) => void;
 }
 
 export function createSubqProvider(options: SubqOptions): DecisionProvider {
@@ -74,14 +80,20 @@ export function createSubqProvider(options: SubqOptions): DecisionProvider {
     id: "subq",
     model,
     capabilities: { maxQuestions: 256, maxStateTokens: 393_216 },
-    decide: (request) =>
-      withRetry(() => once(request), {
+    decide: (request) => {
+      let attempt = 0;
+      const send = () => {
+        options.beforeAttempt?.(attempt++);
+        return once(request);
+      };
+      return withRetry(send, {
         attempts: options.attempts ?? 6,
         baseDelayMs: 1000,
         maxDelayMs: 60_000,
         retryDelay: (error, attempt) =>
           error instanceof DecisionError && error.retryable ? backoffDelay(attempt, 1000, 60_000) : null,
         ...(options.sleep ? { sleep: options.sleep } : {}),
-      }),
+      });
+    },
   };
 }

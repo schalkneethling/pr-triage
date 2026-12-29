@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, appendFile, access } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile, appendFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** Holds one folder per repository: `<root>/<owner>/<name>/`. */
@@ -46,9 +46,21 @@ export async function exists(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * Writes the whole file or none of it: the text goes to a temporary file that
+ * takes the final name only once it is complete. Commands skip work whose
+ * cache file exists, so a half-written file would be taken for a finished one.
+ */
 export async function writeText(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text);
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, text);
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 export async function writeJson(path: string, value: unknown): Promise<void> {

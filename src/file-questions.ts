@@ -81,15 +81,25 @@ function fileQuestions(index: number, path: string): Record<string, Question> {
 
 const jsonChars = (value: unknown) => JSON.stringify(value).length;
 
-/** The longest start of `text` whose JSON form fits in `room` characters. */
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+
+/**
+ * The longest start of `text` whose JSON form fits in `room` characters. It
+ * measures each candidate, because the part cut off can escape to more
+ * characters than the part kept, and it never ends in half a character.
+ */
 function fitText(text: string, room: number): string {
-  let keep = text.length;
-  while (keep > 0) {
-    const encoded = jsonChars(text.slice(0, keep));
-    if (encoded <= room) break;
-    keep = Math.min(keep - 1, Math.floor((keep * room) / encoded));
+  const fits = (length: number) => jsonChars(text.slice(0, length)) <= room;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle - 1;
   }
-  return text.slice(0, Math.max(0, keep));
+  // A cut between the two halves of a character would leave a half that JSON writes as six characters.
+  while (low > 0 && (isHighSurrogate(text.charCodeAt(low - 1)) || !fits(low))) low--;
+  return text.slice(0, low);
 }
 
 /**

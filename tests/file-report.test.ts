@@ -8,10 +8,12 @@ import {
   decisionOrderingName,
   FITTED_ELSEWHERE,
   FITTED_HERE,
+  fitRepositories,
+  orderingsReport,
   renderFileDecisions,
 } from "../src/file-report.ts";
-import { evaluate, ORDERINGS, type RankedPr } from "../src/orderings.ts";
-import { DEFAULT_PATHS } from "../src/repo-config.ts";
+import { evaluate, ORDERINGS, rankedPrs, type RankedPr } from "../src/orderings.ts";
+import { DEFAULT_PATHS, type RepoConfig } from "../src/repo-config.ts";
 
 describe("averageRanks", () => {
   it("scores each file by its mean position across the lists, 1 for first and 0 for last", () => {
@@ -36,6 +38,7 @@ describe("renderFileDecisions", () => {
     additions: 10,
     deletions: 0,
     commented,
+    commentedAt: commented ? "2000-01-01T00:00:00Z" : null,
   });
   const pr = (number: number): PrFiles => ({
     number,
@@ -90,5 +93,36 @@ describe("renderFileDecisions", () => {
 
   it("reports what the answers cost", () => {
     expect(text).toContain("| whole PR | 2 | 2 | 12,345 | 0 |");
+  });
+});
+
+describe("a repository too small to fit a baseline", () => {
+  const file = (path: string, commented: boolean): ChangedFile => ({
+    path,
+    previousPath: null,
+    status: "modified",
+    additions: 10,
+    deletions: 0,
+    commented,
+    commentedAt: commented ? "2000-01-01T00:00:00Z" : null,
+  });
+  const only: PrFiles = {
+    number: 1,
+    createdAt: "2024-03-01T00:00:00Z",
+    mergedAt: "2024-03-02T00:00:00Z",
+    files: [file("a.ts", true), file("b.ts", false), file("c.ts", false), file("d.ts", false), file("e.ts", false)],
+  };
+  const config = { ...DEFAULT_PATHS, owner: "o", name: "tiny" } as RepoConfig;
+  const loaded = [{ slug: "o/tiny", config, items: rankedPrs([only], DEFAULT_PATHS) }];
+
+  it("says which repository it is, instead of failing inside the fit", () => {
+    expect(() => fitRepositories(loaded)).toThrow(/o\/tiny has 1 scorable PR/);
+  });
+
+  it("still reports the orderings that need no fit, and says why the baseline is missing", () => {
+    const text = orderingsReport(loaded);
+    expect(text).toContain("| Largest change first |");
+    expect(text).toContain("# A fitted baseline");
+    expect(text).toContain("Not fitted: o/tiny has 1 scorable PR");
   });
 });

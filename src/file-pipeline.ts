@@ -38,10 +38,16 @@ export interface StoredFileDecision {
   files: { path: string; comment: number | null; judgement: number | null }[];
 }
 
-/** The requests a run may still send. */
+/**
+ * The HTTP requests a run may still send. `decideFiles` sets aside the first
+ * attempt of each request before it starts a PR. A retry is a further HTTP
+ * request, so the provider charges it here through `chargeAttempt`.
+ */
 export class RequestBudget {
+  readonly allowed: number;
   left: number;
   constructor(requests: number) {
+    this.allowed = requests;
     this.left = requests;
   }
   /** Sets `count` requests aside, or returns false and takes nothing when fewer are left. */
@@ -50,6 +56,19 @@ export class RequestBudget {
     this.left -= count;
     return true;
   }
+  /**
+   * For a provider's `beforeAttempt`. The first attempt (0) is already set
+   * aside. Each later one takes one more request, and is refused with an
+   * error the provider does not retry when none is left.
+   */
+  chargeAttempt = (attempt: number): void => {
+    if (attempt === 0 || this.take(1)) return;
+    throw new DecisionError("The request cap was reached, so a failed request was not sent again.", {
+      status: null,
+      errorType: "request_cap",
+      retryable: false,
+    });
+  };
 }
 
 /** The model's probability for each file of the PR. A file no question was asked about scores zero. */
@@ -132,8 +151,11 @@ export async function splitNumbers(config: RepoConfig, part: SplitPart): Promise
 export interface FileDecideOptions {
   part: SplitPart;
   variant: FileVariant;
-  /** The most requests this run may send, across all the repositories given. */
-  maxRequests: number;
+  /**
+   * The HTTP requests this run may send, across all the repositories given.
+   * The provider must charge its retries to the same budget.
+   */
+  budget: RequestBudget;
   concurrency?: number;
   /** Decide at most this many PRs per repository. */
   limit?: number;
@@ -141,7 +163,7 @@ export interface FileDecideOptions {
 
 /** Failures are logged and retried on the next run, never cached. */
 export async function runFileDecide(provider: DecisionProvider, configs: readonly RepoConfig[], options: FileDecideOptions): Promise<void> {
-  const budget = new RequestBudget(options.maxRequests);
+  const { budget } = options;
   const concurrency = options.concurrency ?? 4;
   const run = createLimiter(concurrency);
   let tokens = 0;
@@ -185,7 +207,7 @@ export async function runFileDecide(provider: DecisionProvider, configs: readonl
     });
     console.error(`${slug}: ${decided} decided, ${failed} failed, ${skipped} left for a run with more requests`);
   }
-  console.error(`requests sent: ${options.maxRequests - budget.left} of ${options.maxRequests} allowed; input tokens billed for stored answers: ${tokens}`);
+  console.error(`requests sent, retries included: ${budget.allowed - budget.left} of ${budget.allowed} allowed; input tokens billed for stored answers: ${tokens}`);
 }
 
 /** The cached answers for the PRs given, by PR number. PRs without answers are left out. */

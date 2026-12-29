@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GitHubClient } from "../src/github.ts";
-import { fetchReviewComments, toReviewComment, type ApiReviewComment } from "../src/review-comments.ts";
+import { fetchReviewComments, needsCommentRequest, toReviewComment, type ApiReviewComment } from "../src/review-comments.ts";
+import type { MinedPr, MinedReview } from "../src/types.ts";
 
 function apiComment(overrides: Partial<ApiReviewComment> = {}): ApiReviewComment {
   return {
@@ -69,5 +70,20 @@ describe("fetchReviewComments", () => {
       "https://api.github.com/repos/o/r/pulls/7/comments?per_page=100&page=1",
       "https://api.github.com/repos/o/r/pulls/7/comments?per_page=100&page=2",
     ]);
+  });
+});
+
+describe("needsCommentRequest", () => {
+  const review = (inlineComments: number) => ({ inlineComments }) as MinedReview;
+  const prWith = (reviews: MinedReview[]) => ({ reviews }) as MinedPr;
+
+  it("asks when a review holds an inline comment, and not when none does", () => {
+    expect(needsCommentRequest(prWith([review(0), review(2)]))).toBe(true);
+    expect(needsCommentRequest(prWith([review(0)]))).toBe(false);
+    expect(needsCommentRequest(prWith([]))).toBe(false);
+  });
+
+  it("asks when the mined reviews may be cut short, because a later review could hold a comment", () => {
+    expect(needsCommentRequest(prWith(Array.from({ length: 100 }, () => review(0))))).toBe(true);
   });
 });
