@@ -65,6 +65,18 @@ describe("logistic regression", () => {
     expect(predictLogistic(model, { x: 2, noise: 0.5 })).toBeGreaterThan(0.9);
   });
 
+  it("predicts the one answer it saw when every label is the same", () => {
+    const rows = [{ x: 1 }, { x: 2 }, { x: 3 }];
+    const allYes = fitLogistic(rows, [1, 1, 1]);
+    expect(allYes.weights).toEqual([0]);
+    expect(predictLogistic(allYes, { x: -50 })).toBeGreaterThan(0.99);
+    expect(predictLogistic(allYes, { x: 50 })).toBeGreaterThan(0.99);
+
+    const allNo = fitLogistic(rows, [0, 0, 0]);
+    expect(allNo.weights).toEqual([0]);
+    expect(predictLogistic(allNo, { x: 50 })).toBeLessThan(0.01);
+  });
+
   it("Platt scaling corrects an overconfident score", () => {
     const random = seededRandom(3);
     const raw: number[] = [];

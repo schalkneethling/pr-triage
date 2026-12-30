@@ -15,6 +15,16 @@ import {
 import { evaluate, ORDERINGS, rankedPrs, type RankedPr } from "../src/orderings.ts";
 import { DEFAULT_PATHS, type RepoConfig } from "../src/repo-config.ts";
 
+const file = (path: string, commented: boolean): ChangedFile => ({
+  path,
+  previousPath: null,
+  status: "modified",
+  additions: 10,
+  deletions: 0,
+  commented,
+  commentedAt: commented ? "2000-01-01T00:00:00Z" : null,
+});
+
 describe("averageRanks", () => {
   it("scores each file by its mean position across the lists, 1 for first and 0 for last", () => {
     // Positions in the first list: 0, 1, 0.5. In the second: 0.5, 1, 0.
@@ -31,15 +41,6 @@ describe("averageRanks", () => {
 });
 
 describe("renderFileDecisions", () => {
-  const file = (path: string, commented: boolean): ChangedFile => ({
-    path,
-    previousPath: null,
-    status: "modified",
-    additions: 10,
-    deletions: 0,
-    commented,
-    commentedAt: commented ? "2000-01-01T00:00:00Z" : null,
-  });
   const pr = (number: number): PrFiles => ({
     number,
     createdAt: `2024-03-0${number}T00:00:00Z`,
@@ -97,15 +98,6 @@ describe("renderFileDecisions", () => {
 });
 
 describe("a repository too small to fit a baseline", () => {
-  const file = (path: string, commented: boolean): ChangedFile => ({
-    path,
-    previousPath: null,
-    status: "modified",
-    additions: 10,
-    deletions: 0,
-    commented,
-    commentedAt: commented ? "2000-01-01T00:00:00Z" : null,
-  });
   const only: PrFiles = {
     number: 1,
     createdAt: "2024-03-01T00:00:00Z",
@@ -124,5 +116,38 @@ describe("a repository too small to fit a baseline", () => {
     expect(text).toContain("| Largest change first |");
     expect(text).toContain("# A fitted baseline");
     expect(text).toContain("Not fitted: o/tiny has 1 scorable PR");
+  });
+});
+
+describe("a repository whose training PRs drew a comment on every file", () => {
+  const paths = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+  // The older PR is the only one fitted on, so the fit sees no file without a comment.
+  const older: PrFiles = {
+    number: 1,
+    createdAt: "2024-03-01T00:00:00Z",
+    mergedAt: "2024-03-02T00:00:00Z",
+    files: paths.map((path) => file(path, true)),
+  };
+  const newer: PrFiles = {
+    number: 2,
+    createdAt: "2024-03-03T00:00:00Z",
+    mergedAt: "2024-03-04T00:00:00Z",
+    files: paths.map((path, index) => file(path, index === 0)),
+  };
+  const config = { ...DEFAULT_PATHS, owner: "o", name: "all-commented" } as RepoConfig;
+  const loaded = [{ slug: "o/all-commented", config, items: rankedPrs([older, newer], DEFAULT_PATHS) }];
+
+  it("fits a baseline that expects a comment on every file", () => {
+    const [split] = fitRepositories(loaded);
+    const scores = split!.test[0]!.context.predictions![FITTED_HERE]!;
+    expect(scores).toHaveLength(5);
+    for (const score of scores) expect(score).toBeGreaterThan(0.99);
+  });
+
+  it("reports the simple orderings and the fitted baseline", () => {
+    const text = orderingsReport(loaded);
+    expect(text).toContain("| Largest change first |");
+    expect(text).toContain(`| ${FITTED_HERE} |`);
+    expect(text).not.toContain("Not fitted");
   });
 });
