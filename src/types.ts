@@ -33,7 +33,33 @@ export interface MinedPr {
   baseRefOid: string;
   headRefOid: string;
   mergeCommitOid: string | null;
+  /** Empty for most PRs created before the evaluation window, whose reviews are not fetched. */
   reviews: MinedReview[];
+}
+
+/** One inline review comment. Its text is not stored. */
+export interface ReviewComment {
+  id: number;
+  /** The file the comment is on, as it was named at `originalCommitOid`. */
+  path: string;
+  author: string;
+  authorIsBot: boolean;
+  createdAt: string;
+  /** The comment this one replies to, or null when it starts a thread. */
+  inReplyToId: number | null;
+  /** The commit the comment was first made on. */
+  originalCommitOid: string;
+  /** The line in that commit's diff, or null for a comment on the whole file. */
+  originalLine: number | null;
+  /** LEFT is the old version of the file, RIGHT the new one. */
+  side: "LEFT" | "RIGHT";
+}
+
+export interface ReviewCommentRecord {
+  number: number;
+  comments: ReviewComment[];
+  /** Set when the PR had more comments than were fetched. */
+  incomplete?: true;
 }
 
 /** Which commit the cached diff was taken at. */

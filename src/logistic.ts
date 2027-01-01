@@ -54,6 +54,15 @@ export function fitLogistic(
     const variance = rows.reduce((s, r) => s + (r[name]! - mean[j]!) ** 2, 0) / n;
     return Math.sqrt(variance) || 1; // constant columns stay at 0 after centring
   });
+  // When every label is the same, the best fit has no finite answer: the
+  // weights stay at 0 and the intercept runs off to infinity, which leaves
+  // Newton's method a matrix it cannot solve. Return that fit's limit, a
+  // model that predicts the one label it saw, whatever the features are.
+  const first = labels[0];
+  if (first !== undefined && labels.every((label) => label === first)) {
+    return { names, mean, std, bias: logit(first), weights: names.map(() => 0) };
+  }
+
   // Design matrix with a leading 1 for the intercept.
   const x = rows.map((r) => [1, ...names.map((name, j) => (r[name]! - mean[j]!) / std[j]!)]);
   const d = names.length + 1;

@@ -9,11 +9,16 @@
     "node": ">=24"
   },
   "scripts": {
+    "screen": "sh -c 'GITHUB_TOKEN=\"${GITHUB_TOKEN:-$(gh auth token)}\" node src/cli.ts screen \"$@\"' --",
     "mine": "varlock run -- node src/cli.ts mine",
+    "comments": "varlock run -- node src/cli.ts comments",
     "label": "node src/cli.ts label",
     "features": "node src/cli.ts features",
     "decide": "varlock run -- node src/cli.ts decide",
     "report": "node src/cli.ts report",
+    "orderings": "node src/cli.ts orderings",
+    "decide-files": "varlock run -- node src/cli.ts decide-files",
+    "report-files": "node src/cli.ts report-files",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "esbuild src/action/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/index.js",

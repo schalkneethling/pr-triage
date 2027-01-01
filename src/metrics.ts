@@ -177,3 +177,9 @@ export function pairedBootstrapDifference(
     shareAboveZero: values.filter((v) => v > 0).length / values.length,
   };
 }
+
+/** The middle value, the upper one of two when the count is even; 0 for no values. */
+export function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}

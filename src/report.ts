@@ -7,6 +7,7 @@ import {
   confusionAt,
   confusionFromFlags,
   logLoss,
+  median,
   pairedBootstrapDifference,
   reliabilityBins,
   thresholdForRecall,
@@ -16,7 +17,8 @@ import {
 import { titleType } from "./features.ts";
 import { loadDecisions, type StoredDecision } from "./pipeline.ts";
 import { PROMPT_VERSION } from "./questions.ts";
-import { paths, readJson, readJsonl, writeJsonl, writeText } from "./store.ts";
+import { splitByTime } from "./split.ts";
+import { dataPaths, readJson, readJsonl, writeJsonl, writeText, type RepoRef } from "./store.ts";
 import type { FeatureRow, Label, MinedPr } from "./types.ts";
 
 interface Example {
@@ -25,14 +27,6 @@ interface Example {
   label: Label;
   y: number;
   decision: StoredDecision | undefined;
-}
-
-/** Oldest 60% to train, next 20% to calibrate and pick thresholds, newest 20% to test. */
-export function splitByTime<T extends { row: { createdAt: string } }>(examples: readonly T[]): { train: T[]; calibration: T[]; test: T[] } {
-  const sorted = [...examples].sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt));
-  const a = Math.floor(sorted.length * 0.6);
-  const b = Math.floor(sorted.length * 0.8);
-  return { train: sorted.slice(0, a), calibration: sorted.slice(a, b), test: sorted.slice(b) };
 }
 
 const pct = (x: number) => (Number.isFinite(x) ? `${(100 * x).toFixed(1)}%` : "n/a");
@@ -81,11 +75,12 @@ function confusionCells(c: Confusion): string {
   return `${pct(c.recall)} | ${pct(c.precision)} | ${pct(c.reviewRate)}`;
 }
 
-export async function runReport(model: string, options: { targetRecall?: number } = {}): Promise<string> {
+export async function runReport(repo: RepoRef, model: string, options: { targetRecall?: number } = {}): Promise<string> {
+  const paths = dataPaths(repo);
   const targetRecall = options.targetRecall ?? 0.8;
   const rows = await readJsonl<FeatureRow>(paths.features);
   const labels = new Map((await readJsonl<Label>(paths.labels)).map((l) => [l.number, l]));
-  const decisions = await loadDecisions(model, rows.map((r) => r.number));
+  const decisions = await loadDecisions(repo, model, rows.map((r) => r.number));
   const titles = new Map((await readJson<MinedPr[]>(paths.prs)).map((pr) => [pr.number, pr.title]));
   const examples: Example[] = rows
     .filter((row) => labels.has(row.number))
@@ -93,12 +88,12 @@ export async function runReport(model: string, options: { targetRecall?: number 
       const label = labels.get(row.number)!;
       return { row, title: titles.get(row.number) ?? "", label, y: label.positive ? 1 : 0, decision: decisions.get(row.number) };
     });
-  const split = splitByTime(examples);
+  const split = splitByTime(examples, (example) => example.row.createdAt);
   const out: string[] = [];
   const line = (text = "") => out.push(text);
 
   // --- Data -----------------------------------------------------------------
-  line(`# Evaluation report: review_needed on ${new Date().toISOString().slice(0, 10)}`);
+  line(`# Evaluation report: ${repo.owner}/${repo.name}, review_needed on ${new Date().toISOString().slice(0, 10)}`);
   line();
   line(`Decision model \`${model}\`, prompt version \`${PROMPT_VERSION}\`. Thresholds are chosen on the calibration split to reach ${pct(targetRecall)} recall, then applied unchanged to the test split.`);
   line();
@@ -211,7 +206,7 @@ export async function runReport(model: string, options: { targetRecall?: number 
     const threshold = results.find((r) => r.name === calibrated.name)!.atTargetRecall.threshold;
     line("## Human sign-off on the test split");
     line();
-    line("The eslint label measures review needed, not whether a human was needed, so this section reports how often the second verdict fires and why. It cannot say whether those calls were right.");
+    line("The label measures review needed, not whether a human was needed, so this section reports how often the second verdict fires and why. It cannot say whether those calls were right.");
     line();
     const verdicts = testSet.map((e) =>
       decideVerdict(e.row.floor, e.decision!.answers, { calibration: plattParams, reviewThreshold: threshold, concernThreshold: 0.5 }),
@@ -238,7 +233,7 @@ export async function runReport(model: string, options: { targetRecall?: number 
     line();
     line("## Defaults for the Action");
     line();
-    line("Fitted on the calibration split. They describe eslint and are only a starting point for other repositories.");
+    line(`Fitted on the calibration split. They describe ${repo.owner}/${repo.name} and are only a starting point for other repositories.`);
     line();
     line("```json");
     line(JSON.stringify({ calibration: { slope: Number(plattParams.slope.toFixed(4)), intercept: Number(plattParams.intercept.toFixed(4)) }, reviewThreshold: Number(threshold.toFixed(4)) }, null, 2));
@@ -286,7 +281,7 @@ export async function runReport(model: string, options: { targetRecall?: number 
 
     line("## Category sanity check against Conventional Commits title prefixes");
     line();
-    line("ESLint titles start with a type such as `fix:`. Snap sees the title, so this checks the plumbing, not accuracy.");
+    line("Titles that follow Conventional Commits start with a type such as `fix:`. Snap sees the title, so this checks the plumbing, not accuracy.");
     line();
     line("| Title type | Category question | PRs | Answered yes (p ≥ 0.5) |");
     line("|---|---|---|---|");
@@ -318,9 +313,4 @@ export async function runReport(model: string, options: { targetRecall?: number 
   const report = out.join("\n");
   await writeText(paths.report, report);
   return report;
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)] ?? 0;
 }

@@ -98,22 +98,52 @@ Secrets come from [Varlock](https://varlock.dev) through `.env.schema`, so none 
 
 | Variable | Source | Used by |
 |---|---|---|
-| `GITHUB_TOKEN` | `gh auth token` | `mine`, `preview` |
-| `SUBQ_API_KEY` | 1Password, `op://dev/SUBQ_API_KEY/SUBQ_API_KEY` | `decide`, `preview` |
+| `GITHUB_TOKEN` | `gh auth token` | `screen`, `mine`, `comments`, `preview` |
+| `SUBQ_API_KEY` | 1Password, `op://dev/SUBQ_API_KEY/SUBQ_API_KEY` | `decide`, `decide-files`, `preview` |
 
 Locally the 1Password desktop app authorises each run, so no service account is needed. Approve its prompt when a command starts; an unanswered prompt fails with "authorization timeout".
 
 ## Evaluation harness
 
-Run the steps in order. Every step caches its output in `data/` (ignored by git), so a rerun only does what is missing.
+Run the steps in order. Each step works on one repository and caches its output in `data/<owner>/<name>/` (ignored by git), so a rerun only does what is missing. A cache from before there was one folder per repository sits directly in `data/` and is not found. Move its contents into `data/eslint/eslint/` to keep using it, including the model's answers already paid for. The repository is eslint/eslint unless you pass one that `REPOS` in `src/repo-config.ts` lists, for example `npm run label -- --repo owner/name`.
 
 ```bash
-npm run mine       # merged PRs since 2022, reviews, and diffs for PRs since 2024
+npm run mine       # merged PRs in the history window; reviews and diffs for the evaluation window
 npm run label      # proxy labels from review history
 npm run features   # features and rule floors from the cached diffs
 npm run decide     # Snap answers for every PR, newest first; add -- --limit 50 to sample
-npm run report     # writes data/report.md
+npm run report     # writes report.md in the repository's data folder
 ```
+
+`npm run comments` is a separate step that runs after `mine`. For each evaluation PR it records which files drew inline review comments, who wrote each comment, whether it starts a thread or replies to one, and the commit and line it was made on. It stores no comment text. It reads the repository's `prs.json` and never rewrites it, so the set of evaluated PRs stays as mined. The result, `review-comments.jsonl`, is the ground truth for measuring whether per-file flags point at the files reviewers discussed.
+
+### Which files reviewers comment on
+
+`npm run orderings` measures how well an ordering of a PR's files puts the files reviewers commented on first. It scores simple orderings that use no model, then a fitted baseline that combines them. Together they set the bar a decision model's per-file answers have to beat. It reads the cached diffs and review comments, calls no API, and writes `data/file-orderings.md`. It covers every repository in `REPOS` unless you name some: `npm run orderings -- eslint/eslint uswds/uswds`.
+
+A PR is scored when its diff changes five or more files and a person other than the author started a review thread on at least one of them. The files are those of the cached diff, the one the first reviewer saw, so a file that first appeared in a later commit is not counted.
+
+The orderings are: the diff's own order; largest change first; code, then tests, then docs (the order the Action already uses when it has to cut a diff), with and without largest first inside each group; and the files that most often drew comments in earlier PRs first. The last one reads only PRs that merged before the scored PR opened. A random ordering and a perfect one bracket them.
+
+The report gives four measures. Ranking quality is the chance that a commented file comes before an uncommented one from the same PR; chance gives 0.50. The others are how often the first file is a commented one, how many commented files fall in the first third of a PR's files and how many changed lines that third holds, and how much of each PR a reviewer must read to reach 90% of all commented files.
+
+The second half of the report is the fitted baseline: a logistic regression over facts about each file that code can compute when the PR opens (size, share of the PR, new or deleted, type, group, depth, past comment rate). It is fitted twice for each repository: on the oldest 60% of that repository's scorable PRs, and on every scorable PR of the other repositories, which is what a repository with no review history would get. Both are scored against the simple orderings on the newest 20% of each repository's scorable PRs. The middle 20% is held back for choosing how many files to flag.
+
+### Asking the model about each file
+
+`npm run decide-files -- --variant whole-pr --max-requests 251` asks Snap two yes/no questions about every changed file of the held-out PRs: would a reviewer leave an inline comment on it, and does it hold a decision that tests, type checks and linters cannot confirm. `--variant whole-pr` sends two questions per file and usually one request per PR. It splits a PR over several requests when the PR has more than 128 files to ask about, which is Snap's limit of 256 questions, or more text than one request holds. `--variant one-file` sends one request per file. Lockfiles and binary files get no question and score zero. `--max-requests` is required, because every request costs money. The run does not start a PR it cannot finish within that number. A request sent again after a rate limit or a server error counts too, and when none is left the PR fails and is asked again on the next run. `--part test` switches from the calibration part to the test part. Answers are cached per PR and variant, so a second run sends only what is missing.
+
+`npm run report-files` scores those answers with the same measures as `orderings`, next to the simple orderings and the fitted baseline, on the PRs that have answers in both variants. Besides one ordering per answer, it scores the mean of the two answers, and that mean combined with the baseline fitted on the other repositories. `--variant whole-pr` scores one variant alone, and `--part test` scores the test part. It writes `data/file-decisions-calibration.md` or `data/file-decisions-test.md`.
+
+The calibration part chose the settings: the whole-PR variant, with the mean of the two answers as the main result. The test part was then scored once with those settings, so its numbers are the ones to quote.
+
+### Choosing repositories to evaluate
+
+`REPOS` holds eslint/eslint plus five repositories chosen for file types eslint lacks: alphagov/govuk-frontend and uswds/uswds (HTML templates and Sass), WordPress/gutenberg (TypeScript), go-gitea/gitea (Go) and bevyengine/bevy (Rust). The five use the generic default paths, and their evaluation windows are sized to roughly eslint's number of PRs. Only eslint has been through `features`, `decide` and `report` so far.
+
+`mine` fetches reviews only for PRs in the evaluation window. Older PRs feed the author history and revert detection, which read no reviews, and leaving their reviews out keeps the listing inside GitHub's hourly GraphQL budget. Mining a busy repository still uses most of the hourly REST budget of 5,000 requests, which every tool using the same GitHub login shares.
+
+`npm run screen -- owner/name [owner/name ...]` samples the newest 400 merged PRs of each repository named and prints three tables. The first shows how many PRs people wrote, how many touch five or more files, and how many have a review thread that a person other than the author started. A PR with both is one that per-file flags can be measured on. The other two tables split the changed files, and the files reviewers commented on, by file type. Screening needs no entry in `REPOS` and fetches no diffs. Each sample is cached as `screen.json`; delete that file to sample again.
 
 ## What the label means
 
@@ -133,6 +163,11 @@ Every input must be something a bot could have seen when the PR first asked for 
 | Path | Role |
 |---|---|
 | `src/mine.ts`, `src/github.ts` | GitHub GraphQL and REST mining, with rate-limit handling |
+| `src/review-comments.ts` | Where inline review comments landed, per PR |
+| `src/commented-files.ts` | The files of each PR that a reviewer started a thread on |
+| `src/orderings.ts` | File orderings that use no model, scored against those files |
+| `src/file-model.ts`, `src/file-report.ts` | The fitted per-file baseline and the report that `orderings` writes |
+| `src/screen.ts` | Screening candidate repositories before mining them |
 | `src/labels.ts` | Proxy labels and revert detection |
 | `src/features.ts`, `src/repo-config.ts` | Features, trusted facts and rule floors; eslint's critical paths |
 | `src/action/` | The Action: event handling, PR data, triage, comment, config |
@@ -140,8 +175,9 @@ Every input must be something a bot could have seen when the PR first asked for 
 | `src/observe/` | The observation log: collect, judge, list, summary |
 | `src/providers/` | The decision-provider port and the SubQ adapter |
 | `src/questions.ts` | Questions asked of the model, and the state it sees |
+| `src/file-questions.ts`, `src/file-pipeline.ts` | The per-file questions for the model, the requests that carry them, and the runner that sends them under a request cap |
 | `src/logistic.ts`, `src/metrics.ts` | Logistic regression, Platt scaling, AUROC, Brier score, reliability bins |
-| `src/report.ts` | The date-based split and the Markdown report |
+| `src/split.ts`, `src/report.ts` | The date-based split and the Markdown report |
 
 ## Checks
 
@@ -149,3 +185,5 @@ Every input must be something a bot could have seen when the PR first asked for 
 npm run typecheck
 npm test
 ```
+
+CI runs both on every pull request and on `main`, then runs `npm run build` and fails when the committed `dist/index.js` differs from the result. Run `npm run build` and commit the bundle whenever you change code the Action uses.

@@ -1,19 +1,41 @@
-import { mkdir, readFile, writeFile, appendFile, access } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile, appendFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export const DATA_DIR = process.env.PR_TRIAGE_DATA_DIR ?? join(import.meta.dirname, "..", "data");
+/** Holds one folder per repository: `<root>/<owner>/<name>/`. */
+export const DATA_ROOT = process.env.PR_TRIAGE_DATA_DIR ?? join(import.meta.dirname, "..", "data");
 
-export const paths = {
-  prs: join(DATA_DIR, "prs.json"),
-  diffIndex: join(DATA_DIR, "diffs.jsonl"),
-  diff: (number: number) => join(DATA_DIR, "diffs", `${number}.diff`),
-  labels: join(DATA_DIR, "labels.jsonl"),
-  features: join(DATA_DIR, "features.jsonl"),
-  decision: (model: string, promptVersion: string, number: number) =>
-    join(DATA_DIR, "decisions", model, promptVersion, `${number}.json`),
-  report: join(DATA_DIR, "report.md"),
-  scores: join(DATA_DIR, "scores.jsonl"),
-};
+export interface RepoRef {
+  owner: string;
+  name: string;
+}
+
+/** The file-ordering report, which covers several repositories. */
+export const FILE_ORDERINGS_REPORT = join(DATA_ROOT, "file-orderings.md");
+
+/** The report on the decision model's per-file answers for one part of the date split. It also covers several repositories. */
+export const fileDecisionsReport = (part: "calibration" | "test") => join(DATA_ROOT, `file-decisions-${part}.md`);
+
+/** Where one repository's cached data lives. */
+export function dataPaths(repo: RepoRef) {
+  const dir = join(DATA_ROOT, repo.owner, repo.name);
+  return {
+    screen: join(dir, "screen.json"),
+    prs: join(dir, "prs.json"),
+    diffIndex: join(dir, "diffs.jsonl"),
+    diff: (number: number) => join(dir, "diffs", `${number}.diff`),
+    reviewComments: join(dir, "review-comments.jsonl"),
+    labels: join(dir, "labels.jsonl"),
+    features: join(dir, "features.jsonl"),
+    decision: (model: string, promptVersion: string, number: number) =>
+      join(dir, "decisions", model, promptVersion, `${number}.json`),
+    decisionErrors: join(dir, "decision-errors.jsonl"),
+    fileDecision: (model: string, promptVersion: string, variant: string, number: number) =>
+      join(dir, "file-decisions", model, promptVersion, variant, `${number}.json`),
+    fileDecisionErrors: join(dir, "file-decision-errors.jsonl"),
+    report: join(dir, "report.md"),
+    scores: join(dir, "scores.jsonl"),
+  };
+}
 
 export async function exists(path: string): Promise<boolean> {
   try {
@@ -24,9 +46,21 @@ export async function exists(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * Writes the whole file or none of it: the text goes to a temporary file that
+ * takes the final name only once it is complete. Commands skip work whose
+ * cache file exists, so a half-written file would be taken for a finished one.
+ */
 export async function writeText(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text);
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, text);
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 export async function writeJson(path: string, value: unknown): Promise<void> {
